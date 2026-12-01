@@ -1,0 +1,15 @@
+   1 <system-notice>15
+   2 Background job L57 has completed. Resume your work using the result below.74
+   3 <task-result id="L57" agent="scout" status="completed" duration="7m53s">72
+   4 <meta lines="5" size="4.8KB" />31
+   5 <output>8
+   6 {1
+   7   "architecture": "Read-only integration shape: [refresh job] graphifyy KG -> Parquet -> COPY FROM -> .lbdb (short-lived RW connection) -> [runtime] search MCP server embeds lb.Database(path, read_only=True, buffer_pool_size=512MiB-1GiB) -> Connection.execute(618
+   8   "files": [],14
+   9   "summary": "LANE L57 (T9 interfaces) findings — openCypher via Kùzu embedded, verified 2026-08-25.\n\nPROJECT STATUS CHANGED: kuzudb/kuzu GitHub repo was archived read-only on 2025-10-10; final release kuzu==0.11.3 (PyPI, 2025-10-10) bundles algo/fts/json4247
+  10 }1
+  11 </output>9
+  12 </task-result>14
+  13 0
+  14 L57 is now idle — message it via `hub` to follow up; transcript at history://L5782
+  15 </system-notice>16
