@@ -358,6 +358,90 @@ class LanguageFixtureTests(unittest.TestCase):
                 self.assertEqual(labels(result, file) - {('file', file)}, {('heading', 'Top'), ('heading', 'After')})
                 self.assertEqual({t for s, kind, t in links(result) if s == file and kind == 'links_to'}, {'src/app.ts'})
 
+    def test_typescript_declarations_after_semicolon_free_lines(self):
+        source = (b'export type Pair = Map<string, Item>\n'
+                  b'export class Client {\n  cache: Map<string, Item>\n  run() {}\n}\n'
+                  b'const root = find()!\nfunction start() {}\n'
+                  b'const pick = () =>\n  function hidden() {}\n')
+        with scratch() as root:
+            result = respond(build(root, {'src/a.ts': source}))
+        self.assertEqual(labels(result, 'src/a.ts') - {('file', 'src/a.ts')}, {
+            ('type', 'Pair'), ('export', 'Pair'), ('class', 'Client'), ('export', 'Client'), ('method', 'Client.run'),
+            ('variable', 'root'), ('function', 'start'), ('variable', 'pick')})
+
+    def test_typescript_type_exports_class_headers_and_contextual_names(self):
+        source = (b"export type { A, B as C } from './types';\nexport type * as shapes from './types';\n"
+                  b'export class View<P extends { id(): string } = {}> extends Base<{ onChange(): void }, () => { x(): void }> {\n'
+                  b'  render() {}\n}\n'
+                  b'export function from() {}\nexport function of() {}\n')
+        with scratch() as root:
+            result = respond(build(root, {'src/a.tsx': source, 'src/types.ts': b''}))
+        self.assertEqual(labels(result, 'src/a.tsx') - {('file', 'src/a.tsx')}, {
+            ('export', 'A'), ('export', 'C'), ('export', 'shapes'), ('class', 'View'), ('export', 'View'),
+            ('method', 'View.render'), ('function', 'from'), ('export', 'from'), ('function', 'of'), ('export', 'of')})
+        self.assertIn(('src/a.tsx', 'imports', 'src/types.ts'), links(result))
+
+    def test_swift_class_bound_protocol_keeps_its_requirements(self):
+        source = b'protocol Feed: class {\n  func next()\n}\nprotocol Log: Sink, class { func add() }\n'
+        with scratch() as root:
+            result = respond(build(root, {'ios/Feed.swift': source}))
+        self.assertEqual(labels(result, 'ios/Feed.swift') - {('file', 'ios/Feed.swift')}, {
+            ('protocol', 'Feed'), ('function', 'Feed.next'), ('protocol', 'Log'), ('function', 'Log.add')})
+
+    def test_workflow_uses_after_block_scalar_and_root_action(self):
+        file = '.github/workflows/ci.yml'
+        source = (b"jobs:\n  build:\n    steps:\n      - if: |\n          github.ref == 'x'\n        uses: ./setup\n"
+                  b'      - run: |\n          uses: fake/action@v1\n        shell: bash\n      - uses: ./\n')
+        with scratch() as root:
+            result = respond(build(root, {file: source, 'setup/action.yml': b'', 'action.yml': b''}))
+        self.assertEqual(labels(result, file), {('file', file)})
+        self.assertEqual({t for s, kind, t in links(result) if s == file}, {'setup/action.yml', 'action.yml'})
+
+    def test_markdown_linked_image_records_the_link(self):
+        page = b'[![Build](img/badge.svg)](ci.md) ![shot](img/shot.png)\n'
+        content = {'docs/a.md': page, 'docs/ci.md': b'', 'docs/img/badge.svg': b'', 'docs/img/shot.png': b''}
+        for version in ('1', '2'):
+            with self.subTest(version), scratch() as root:
+                result = respond(build(root, content, version=version))
+                self.assertEqual({t for s, kind, t in links(result) if s == 'docs/a.md'}, {'docs/ci.md'})
+                self.assertEqual(unresolved(result, 'docs/a.md'), set())
+
+    def test_python_relative_import_under_dotted_directory(self):
+        content = {'layers/v1.2/pkg/a.py': b'from .b import c\nfrom ..lib.d import e\nfrom . import b\n',
+                   'layers/v1.2/pkg/b.py': b'', 'layers/v1.2/pkg/__init__.py': b'', 'layers/v1.2/lib/d.py': b''}
+        for version in ('1', '2'):
+            with self.subTest(version), scratch() as root:
+                result = respond(build(root, content, version=version))
+                self.assertEqual({t for s, kind, t in links(result) if kind == 'imports'}, set(content) - {'layers/v1.2/pkg/a.py'})
+
+    def test_markdown_list_items_keep_links_and_fences(self):
+        kept, skipped = b'[ok](ok.md)', b'[no](no.md)'
+        pages = {
+            'nested': b'- a\n    - %s\n' % kept,
+            'paragraph': b'10. a\n\n    %s\n' % kept,
+            'tab': b'-\ta\n\n\t%s\n' % kept,
+            'fence on marker': b'- ```sh\n  %s\n  ```\n%s\n' % (skipped, kept),
+            'nested fence': b'- a\n    ```sh\n    %s\n    ```\n    %s\n' % (skipped, kept),
+            'fence with unindented text': b'1. a\n   ```\n%s\n   ```\n%s\n' % (skipped, kept),
+            'code in item': b'- a\n\n      %s\n\n%s\n' % (skipped, kept),
+            'code after item': b'- a\n\ntext\n\n    %s\n%s\n' % (skipped, kept),
+            'thematic break': b'* * *\n\n    %s\n- - -\n\n    %s\n%s\n' % (skipped, skipped, kept),
+            'number in prose': b'In\n2020. was\n\n      %s\n%s\n' % (skipped, kept),
+        }
+        for name, page in pages.items():
+            with self.subTest(name), scratch() as root:
+                result = respond(build(root, {'a.md': page, 'ok.md': b'', 'no.md': b''}))
+                self.assertEqual({t for s, kind, t in links(result) if s == 'a.md'}, {'ok.md'})
+        with scratch() as root:  # Text inside an item does not become a page heading.
+            result = respond(build(root, {'a.md': b'# Top\n- a\n\n    text\n---\n'}))
+        self.assertEqual(labels(result, 'a.md'), {('file', 'a.md'), ('heading', 'Top')})
+
+    def test_family_one_markdown_continues_after_fence_on_list_marker(self):
+        page = b'1. - ```sh\n     [no](no.md)\n     ```\n[ok](ok.md)\n'
+        with scratch() as root:
+            result = respond(build(root, {'a.md': page, 'ok.md': b'', 'no.md': b''}, version='1'))
+        self.assertEqual({t for s, kind, t in links(result)}, {'ok.md'})
+
     def test_shell_file_with_lost_structure_is_unknown(self):
         # Reading stops inside a quote or heredoc that never ends, so the rest was not covered.
         for name, body in {'quote': b"echo 'open\n", 'heredoc': b'cat <<EOF\ntext\n'}.items():
@@ -386,6 +470,15 @@ class LanguageFixtureTests(unittest.TestCase):
         self.assertIn(('pkg/a.py', 'imports', 'pkg/b.py'), links(r))
         self.assertEqual(unresolved(r, 'pkg/a.py'), {'external'})
         self.assertEqual(unresolved(r, 'main.py'), {'other'})
+
+    def test_too_deep_python_file_is_unknown_without_failing_the_request(self):
+        # CPython reports its parser stack limit as MemoryError.
+        content = {'deep.py': b'x = ' + b'not ' * 20000 + b'a\n', 'ok.py': b'def fine(): pass\n'}
+        for version in ('1', '2'):
+            with self.subTest(version), scratch() as root:
+                result = respond(build(root, content, version=version))
+                self.assertEqual(result['coverage'], {'deep.py': 'unknown', 'ok.py': 'structural'})
+                self.assertEqual(labels(result, 'ok.py'), {('file', 'ok.py'), ('function', 'fine')})
 
 
 class FamilyContractTests(unittest.TestCase):
@@ -648,6 +741,16 @@ class PrecedenceTests(unittest.TestCase):
         self.assertEqual(self.targets(both, 'src/main.ts')[0], {'src/x.ts'})
         only = dict(main, **{'src/x/index.ts': b''})
         self.assertEqual(self.targets(only, 'src/main.ts')[0], {'src/x/index.ts'})
+
+    def test_directory_specifiers_use_only_the_index(self):
+        content = {'test/a.js': b"require('..');\n", 'index.js': b'', 'top.js': b"require('./');\n",
+                   'src/b.js': b"require('./util/');\n", 'src/util.js': b'', 'src/util/index.js': b'',
+                   'src/util/c.js': b"require('..');\n", 'src.js': b'', 'src/index.js': b''}
+        expected = {'test/a.js': {'index.js'}, 'top.js': {'index.js'}, 'src/b.js': {'src/util/index.js'},
+                    'src/util/c.js': {'src/index.js'}}
+        for source, targets in expected.items():
+            with self.subTest(source):
+                self.assertEqual(self.targets(content, source)[0], targets)
 
     def test_b_ts_before_tsx(self):
         content = {'src/main.ts': b"import a from './x';\n", 'src/x.ts': b'', 'src/x.tsx': b''}

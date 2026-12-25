@@ -47,7 +47,7 @@ FRAGMENT_BYTES = 8 * 1024**2
 LIMITS_V2 = dict(file_bytes=4 * 1024**2, input_bytes=112 * 1024**2,
                  output_bytes=64 * 1024**2, seconds=300)
 LANGUAGES_MODULE = 'structural_languages.py'
-LANGUAGES_SHA256 = '8014a998aa4a361a84e3227b99fdb42e580116e872d46b55c928ef086ac40d39'
+LANGUAGES_SHA256 = 'a73b26fdcd4cf8b08e303c6a68fbc63e71d99ecbb5d4ed740c97ce93a10595d1'
 MAX_LANGUAGES = 1024**2
 NODE_TYPES_V2 = frozenset(('class', 'function', 'method', 'interface', 'type', 'enum', 'variable',
                            'namespace', 'export', 'struct', 'protocol', 'actor', 'extension',
@@ -359,7 +359,10 @@ class Extraction:
 
 def python_structure(raw, file, records):
     # ast.parse never imports or executes admitted source. Parser failure is coverage loss.
-    tree = ast.parse(raw, filename=file)
+    try:
+        tree = ast.parse(raw, filename=file)
+    except MemoryError as exc:  # CPython's parser stack limit, not exhausted memory.
+        raise RecursionError('source nested too deeply') from exc
     pending = [(tree, records.file_id, '')]
     count = 0
     while pending:
@@ -375,6 +378,7 @@ def python_structure(raw, file, records):
             parent = child
         if isinstance(item, (ast.Import, ast.ImportFrom)):
             modules = [a.name for a in item.names] if isinstance(item, ast.Import) else []
+            folder = ''
             if isinstance(item, ast.ImportFrom):
                 package = list(PurePosixPath(file).parts[:-1])
                 if item.level:
@@ -383,30 +387,34 @@ def python_structure(raw, file, records):
                     else:
                         base = package[:len(package) - item.level + 1]
                         modules = ['.'.join(base + ([item.module] if item.module else []))]
+                        folder = '/'.join(base)
                 else:
                     modules = [item.module or '']
             for module in modules:
-                stem = module.replace('.', '/')
+                # A directory name may itself hold a dot; both forms of folder have one length.
+                stem = folder + module[len(folder):].replace('.', '/')
                 records.reference('imports', module, item.lineno, [stem + '.py', stem + '/__init__.py'])
         pending.extend((child, parent, scope) for child in reversed(list(ast.iter_child_nodes(item))))
 
 
-INLINE_LINK = re.compile(r'(?<!!)\[[^\]\n]*\]\(([^\s()]+)\)')
+# Link text may hold images, whose own targets are not links.
+INLINE_LINK = re.compile(r'(?<!!)\[[^\[\]\n]*(?:(?<=!)\[[^\[\]\n]*\][^\[\]\n]*)*\]\(([^\s()]+)\)')
 
 
 def markdown_structure(raw, file, records):
     content = raw.decode('utf-8')
-    fence = None
+    fence = listed = None
     for number, line in enumerate(content.splitlines(), 1):
         if fence is not None:
-            closer = re.match(r'^ {0,3}(`{3,}|~{3,})[ \t]*$', line)
+            closer = re.match(r'^[ \t]*(`{3,}|~{3,})[ \t]*$' if listed else r'^ {0,3}(`{3,}|~{3,})[ \t]*$', line)
             if closer and closer.group(1).startswith(fence):
                 fence = None
             continue
         # A backtick opener has no later backtick on its line; that would be one-line code.
-        opener = re.match(r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})', line)
+        # It may follow list markers; its closer is then indented like the item.
+        opener = re.match(r'^ {0,3}((?:(?:[-*+]|\d{1,9}[.)])[ \t]{1,4})*)(`{3,}(?=[^`]*$)|~{3,})', line)
         if opener:
-            fence = opener.group(1)
+            listed, fence = opener.groups()
             continue
         if line.startswith(('    ', '\t')):
             continue
