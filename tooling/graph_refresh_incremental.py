@@ -137,6 +137,8 @@ OPERATING_MAX_SLICE_BYTES = 24 * 1024**2
 MAX_REQUEST_V2 = 2 * 1024**2
 FRAGMENT_BYTES = 8 * 1024**2
 MAX_SLICE_RECORDS = 100000
+# A reference with all 32 candidates is 38 JSON items in its fragment and up to 9 in the graph.
+MAX_RESPONSE_ITEMS_V2 = 50 * MAX_SLICE_RECORDS
 MAX_INDEX_BYTES = 8 * 1024**2
 MAX_RULES = 64
 MAX_BUCKETS = 16
@@ -247,14 +249,14 @@ def git(mirror, *args, stdin=b'', limit=1024**2, ok=(0,)):
                '-c', 'core.eol=lf', '-c', 'safe.bareRepository=explicit',
                '-c', 'protocol.allow=never', *args]
     process = None
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, packer.CANCEL_SIGNALS)
     try:
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, cwd='/', env=git_environment(),
-                                   start_new_session=True)
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    try:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, packer.CANCEL_SIGNALS)
+        try:
+            process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, cwd='/', env=git_environment(),
+                                       start_new_session=True)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         out, pending = bytearray(), memoryview(stdin)
         deadline = time.monotonic() + GIT_SECONDS
         os.set_blocking(process.stdin.fileno(), False)
@@ -638,7 +640,7 @@ def attempt(owned, root, attempts_fd, number, manifest, manifest_sha, files, con
 
 
 def validate_response(raw, request_sha, files, extracted, schema=FRAGMENT_SCHEMA, family=FAMILY):
-    response = packer.strict_json(raw)
+    response = packer.strict_json(raw, MAX_RESPONSE_ITEMS_V2 if family == FAMILY_V2 else packer.MAX_ITEMS)
     packer.closed(response, ('schema', 'request_sha256', 'graph', 'validation', 'coverage',
                              'fragments'), 'adapter response')
     reader.require(response['schema'] == RESPONSE_SCHEMA
@@ -887,7 +889,8 @@ def pack_documents(manifest, source, response, files, relation, request_sha, ide
                                     'Runtime identity: ' + runtime]),
         graph=response['graph'], validation=response['validation'])
     for name in ('graph', 'validation'):
-        reader.require(documents[name].get('source') == source
+        reader.require(isinstance(documents[name], dict)
+                       and documents[name].get('source') == source
                        and documents[name].get('refresh_request_sha256') == request_sha,
                        'adapter output provenance mismatch')
     hashes = {n: reader.digest(packer.encoded(d)) for n, d in documents.items()}
@@ -1284,19 +1287,20 @@ def verify_sliced_retained(owned, completed):
         return
     try:
         reader.require(bool(owned.directories), 'created transaction has no pinned identity')
+        children = {}
         for parent, name, _, expected in owned.directories:
             reader.require(packer.inode(os.stat(name, dir_fd=parent, follow_symlinks=False)) == expected,
                            'transaction directory identity changed')
+            children.setdefault(parent, set()).add(name)
         for parent, name, expected in owned.files:
             reader.require(packer.inode(os.stat(name, dir_fd=parent, follow_symlinks=False)) == expected,
                            'transaction file identity changed')
+            children.setdefault(parent, set()).add(name)
         for _, _, fd, _ in owned.directories:
-            expected = {n for p, n, _ in owned.files if p == fd}
-            expected.update(n for p, n, _, _ in owned.directories if p == fd)
             actual = set(os.listdir(fd))
             if fd in completed:
                 actual.discard('candidate')
-            reader.require(actual == expected, 'unexpected transaction entries')
+            reader.require(actual == children.get(fd, set()), 'unexpected transaction entries')
     except ERRORS as exc:
         raise Unknown('retained transaction ownership requires reconciliation: ' + str(exc)) from exc
 
@@ -1427,6 +1431,7 @@ class SlicedRun:
         m = self.m
         destination = Path(m['destination'])
         attempts = destination / SLICES_DIRECTORY / name / 'attempts' / str(number)
+        self.attempts += 1
         base = self.owned.mkdir(attempts_fd, str(number))
         stage = self.owned.mkdir(base, 'inputs')
         fragments_dir, index_name, names = stage_names(files, reused)
@@ -1441,6 +1446,7 @@ class SlicedRun:
         reader.require(expected is None or request_sha == expected, 'request differs from preflight')
         refresh.file_write(self.owned, base, 'request.json', request_raw)
         with reader.open_nofollow(attempts / 'request.json') as request_file:
+            self.adapter_runs += 1
             try:
                 raw, evidence = refresh.run_adapter(self.executable, self.script, request_file,
                                                     destination, m['limits'])
@@ -1496,13 +1502,8 @@ class SlicedRun:
                 reader.require(reader.digest(contents[p]) == digests[p],
                                'previous build state blob digest mismatch')
             reused, items, attempts = {}, {}, 2
-            self.attempts += 1
-            self.adapter_runs += 1
             request_sha, raw, evidence = self.attempt(attempts_fd, 2, name, files, contents, reused,
                                                       index_raw)
-        finally:
-            self.attempts += 1
-            self.adapter_runs += 1
         reader.require(reader.signature(self.executable) == self.executable_sig and
                        reader.signature(self.script) == self.script_sig, 'adapter changed during execution')
         extracted = [p for p in files if p not in reused]
@@ -1652,6 +1653,9 @@ def execute_sliced(manifest, manifest_sha):
                 root = run.create()
                 document = inventory_document(m, tree, policy_sha, admitted, unsupported, tally,
                                               slices, holds, index, index_raw, previous, run)
+                for row in document['slices']:
+                    if row['status'] == 'slice_over_limit':
+                        rows[row['name']]['status'] = 'slice_over_limit'
                 raw = packer.encoded(document)
                 reader.require(len(raw) <= MAX_STATE, 'inventory byte limit')
                 result.update(status='inventory', hold=dict(holds=holds) if holds else None,
@@ -1797,14 +1801,12 @@ def execute_sliced(manifest, manifest_sha):
             statuses = sorted({s['cache_status'] for s in built})
             result.update(status='completed',
                           reason='slice set written; changed slices built, unchanged slices reused',
-                          counts=counts, attempts=run.attempts,
+                          counts=counts,
                           cache_status=('not_used' if not built
                                         else statuses[0] if len(statuses) == 1 else 'mixed:' + ','.join(statuses)))
     except AdapterRejected as exc:
         # The adapter gives no cause code: never relabel this as an over-limit hold.
-        failing = getattr(run, 'failing', None)
-        result.update(status='failed', reason='adapter_rejected: ' + str(exc),
-                      failed_slice=preflight_summary(failing) if failing else None)
+        result.update(status='failed', reason='adapter_rejected: ' + str(exc))
     except Deferred as exc:
         result.update(status='deferred', reason=str(exc)[:500])
     except (Unknown, packer.UnknownOutputError, runtime_identity.Unknown) as exc:
@@ -1817,6 +1819,10 @@ def execute_sliced(manifest, manifest_sha):
         owned = run.owned if run is not None else None
         if owned is not None and owned.created:
             result['retained'] = True
+        result['attempts'] = getattr(run, 'attempts', 0)
+        failing = getattr(run, 'failing', None)
+        if failing and result['status'] == 'failed':
+            result['failed_slice'] = preflight_summary(failing)
         resources = dict(wall_seconds=round(time.monotonic() - started, 3),
                          max_rss_kib_self=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                          max_rss_kib_children=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
@@ -1824,7 +1830,8 @@ def execute_sliced(manifest, manifest_sha):
         if owned is not None and owned.created:
             try:
                 resources['build_bytes'] = logical_bytes(manifest['destination'])
-            except OSError:
+            except (OSError, KeyboardInterrupt):
+                # Only this measurement is lost: the outcome above is already decided.
                 pass
         result['resources'] = resources
     return result
@@ -1878,6 +1885,7 @@ def bounded_receipt(result):
 
 
 def main(argv=None):
+    refresh.raise_open_file_limit()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest', required=True)
     p.add_argument('--manifest-sha256', required=True)

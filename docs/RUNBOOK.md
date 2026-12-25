@@ -690,8 +690,9 @@ when a slice or the repository exceeds a bound: `slice_over_limit`,
 reviewed policy instead.
 
 The adapter reports no cause code when it refuses a request, for example on its
-record or output bound. The run then fails as `adapter_rejected` with the
-slice's preflight numbers in `failed_slice`. It is never relabelled as a hold.
+record or output bound. The run then fails as `adapter_rejected`. It is never
+relabelled as a hold. Any run that fails while building a slice reports that
+slice's preflight numbers in `failed_slice`.
 The only automatic retry is the existing single uncached fallback after
 rejected fragment reuse.
 

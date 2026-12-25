@@ -476,6 +476,15 @@ def bounded_receipt(result):
     return raw
 
 
+def raise_open_file_limit():
+    """An owned transaction keeps a descriptor open for each staged directory."""
+    try:
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (ValueError, OSError):
+        pass
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest', required=True)

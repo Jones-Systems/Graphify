@@ -421,6 +421,35 @@ class IncrementalTests(unittest.TestCase):
                     self.assertEqual(result['status'], expected[name], result)
                     self.assertFalse(Path(manifest['destination']).exists())
 
+    def test_cancellation_while_git_starts_still_reaps_the_child(self):
+        with fixture() as fx:
+            fx.commit(C1)
+            original, started = subprocess.Popen, []
+
+            def popen(*args, **kwargs):
+                started.append(original(*args, **kwargs))
+                # Pending until the driver restores the signal mask after the launch.
+                os.kill(os.getpid(), signal.SIGTERM)
+                return started[-1]
+
+            with patch.object(subprocess, 'Popen', popen), self.assertRaises(KeyboardInterrupt):
+                inc.git(fx.mirror, 'cat-file', '--batch', stdin=b'1' * 40 + b'\n')
+            self.assertEqual([p.returncode for p in started], [-signal.SIGKILL])
+
+    def test_response_graph_that_is_not_an_object_fails_with_a_receipt(self):
+        with fixture() as fx:
+            original = refresh.run_adapter
+
+            def malformed(*args):
+                raw, process = original(*args)
+                response = json.loads(raw)
+                return packer.encoded(dict(response, graph=[response['graph']])), process
+
+            with patch.object(refresh, 'run_adapter', malformed):
+                result = fx.run(fx.manifest(fx.commit(C1)))
+            self.assertEqual(result['status'], 'failed', result)
+            self.assertIn('adapter output provenance mismatch', result['reason'])
+
     def test_target_relation_is_explicit(self):
         with fixture() as fx:
             c1 = fx.commit(C1)
