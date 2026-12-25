@@ -21,6 +21,7 @@ import graph_pack as packer
 import graph_pull as puller
 import graph_read as reader
 import graph_refresh as refresh
+from test_graph_freshness import setUpModule, tearDownModule  # noqa: F401 - no machine Git config
 from test_graph_refresh import fixture as refresh_fixture, git, run as run_refresh
 
 spec = importlib.util.spec_from_file_location('structural_adapter', SCRIPT)

@@ -16,9 +16,11 @@ from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tooling'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import graph_refresh as refresh
 import graph_pack as packer
 import graph_read as reader
+from test_graph_freshness import setUpModule, tearDownModule  # noqa: F401 - no machine Git config
 
 ADAPTER = '''import hashlib, json, pathlib, sys
 raw = sys.stdin.buffer.read()

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -19,6 +20,31 @@ import graph_read as reader
 
 REPO = 'Fixture/Source'
 ROOT = Path(__file__).resolve().parents[1]
+
+
+GIT_ISOLATION = []
+
+
+def setUpModule():
+    # The observer refuses any filter configuration by design, so this machine's
+    # own Git config must not reach it. It drops GIT_* variables; the shim gives
+    # Git an empty system scope unless a test selects one.
+    directory = tempfile.TemporaryDirectory(prefix='.graph-git-', dir=ROOT)
+    shim = Path(directory.name) / 'git'
+    shim.write_text('#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${GIT_CONFIG_SYSTEM-/dev/null}"\n'
+                    f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+    shim.chmod(0o700)
+    environment = patch.dict(os.environ, HOME=directory.name,
+                             PATH=directory.name + os.pathsep + os.environ['PATH'])
+    environment.start()
+    os.environ.pop('XDG_CONFIG_HOME', None)
+    GIT_ISOLATION.append((environment, directory))
+
+
+def tearDownModule():
+    environment, directory = GIT_ISOLATION.pop()
+    environment.stop()
+    directory.cleanup()
 
 
 @contextmanager

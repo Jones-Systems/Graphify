@@ -73,6 +73,10 @@ For documentation-only work, check the exact diff, changed paths, whitespace,
 relative links, and statements against the relevant source. Report that
 bounded result without claiming runtime validation.
 
+For code changes, run `python3 -B -m unittest discover -s tests` from the
+checkout root, with a Git that supports `--no-lazy-fetch`. Without `-s tests`
+no test is found.
+
 The default provenance checker reads excluded material and tracked content.
 Do not run it under a source-only scope that excludes those reads. Changes to
 the provenance contract require its affected checks and an authorized read

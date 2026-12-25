@@ -456,6 +456,15 @@ def read_tracked_text(
         raise CheckFailure("tracked read rejected (non-UTF-8 text)") from error
 
 
+def name_failed_read(
+    read: Callable[..., Any], relative: str, **options: Any
+) -> Any:
+    try:
+        return read(relative, **options)
+    except CheckFailure as error:
+        raise CheckFailure(f"{relative!r}: {error}") from error
+
+
 def tracked_text_files(
     *,
     root: Path = ROOT,
@@ -464,7 +473,9 @@ def tracked_text_files(
     tracked_paths = repository_tracked_paths() if tracked is None else tracked
     files: list[tuple[str, Path, str]] = []
     for relative in sorted(tracked_paths):
-        data = read_tracked_bytes(relative, root=root, tracked=tracked_paths)
+        data = name_failed_read(
+            read_tracked_bytes, relative, root=root, tracked=tracked_paths
+        )
         if b"\0" in data:
             require(
                 PurePosixPath(relative).suffix.casefold()
@@ -475,7 +486,7 @@ def tracked_text_files(
         try:
             value = decode_tracked_source(relative, data)
         except UnicodeDecodeError:
-            continue
+            value = data.decode("utf-8", "replace")
         files.append((relative, root / relative, value))
     return files
 
@@ -489,7 +500,9 @@ def tracked_markdown_texts(
     return [
         (
             relative,
-            read_tracked_text(relative, root=root, tracked=tracked_paths),
+            name_failed_read(
+                read_tracked_text, relative, root=root, tracked=tracked_paths
+            ),
         )
         for relative in sorted(tracked_paths)
         if PurePosixPath(relative).suffix.casefold() == ".md"
@@ -2193,7 +2206,7 @@ def validate_scip_contract(pilot: str, requirements: str) -> None:
         "executable Python install": r"^[ \t]*(?:\$[ \t]+)?(?:python\S*\s+-m\s+)?pip\s+install\b",
         "network fetch recipe": r"^[ \t]*(?:\$[ \t]+)?(?:curl|wget)\s+",
         "predictable SCIP temp path": r"/tmp/scip(?:-|/)",
-        "runnable shell block": r"```(?:ba|z)?sh\b",
+        "runnable shell block": r"```(?:(?:ba|z)?sh|shell|console)\b",
         "recorded result table": r"^## Recorded pilot results",
         "embedded graph counts": r"\b(?:nodes|links)\s*=\s*\d+",
     }
@@ -2330,6 +2343,11 @@ def check_counts(manifest: dict[str, Any], rows: dict[str, dict[str, str]]) -> s
             f"raw filename inventory differs: missing={sorted(expected_files - file_lanes)} "
             f"extra={sorted(file_lanes - expected_files)}")
     require(len(files) == 95, f"expected 95 raw lane files, found {len(files)}")
+    raw_prefix = RAW_ROOT.relative_to(ROOT).as_posix() + "/"
+    extra = sorted(path for path in repository_tracked_paths()
+                   if path.startswith(raw_prefix)
+                   and path not in {row["path"] for row in rows.values()})
+    require(not extra, f"tracked raw files are not ranked lanes: {extra}")
     return f"lanes=100 files=95 classes={dict(actual_counts)}"
 
 
@@ -2381,6 +2399,10 @@ def check_provenance(manifest: dict[str, Any], rows: dict[str, dict[str, str]]) 
             require(working_oid == row["input_blob_oid"],
                     f"{lane} excluded blob changed from reviewed bytes")
             excluded_blobs += 1
+        elif lane not in allowlisted:
+            require(git_blob_oid(read_tracked_bytes(path))
+                    == git("rev-parse", f"{source_revision}:{path}"),
+                    f"{lane} working bytes differ from the candidate-revision blob")
 
     for lane, entry in allowlisted.items():
         path = entry["path"]
@@ -2611,6 +2633,8 @@ def check_allowlist(manifest: dict[str, Any], rows: dict[str, dict[str, str]]) -
                     f"{relative} has raw access in an unsupported file type")
             continue
         analysis = executable_raw_path_analysis(text, file_type)
+        require("python_parse_failed" not in analysis.issue_codes,
+                f"{relative} does not parse, so raw access cannot be excluded")
         if not analysis.found:
             continue
         observed_raw_consumers.add(relative)
@@ -2664,6 +2688,8 @@ def check_partition(manifest: dict[str, Any], rows: dict[str, dict[str, str]]) -
     ).splitlines():
         if re.match(r"^\| S-[A-E] \|", line):
             cells = markdown_cells(line)
+            require(cells[0] not in ranking_coverage,
+                    f"duplicate ranking coverage row for {cells[0]}")
             ranking_coverage[cells[0]] = cells
 
     for synthesis_id, (relative, start, end) in PARTITIONS.items():
