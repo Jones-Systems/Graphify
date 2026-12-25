@@ -277,7 +277,11 @@ def js_candidates(file, specifier):
     """Ordered relative-resolution candidates; bare names and aliases have none."""
     if not (specifier.startswith(('./', '../')) or specifier in ('.', '..')):
         return []
-    base = relative(directory_parts(file), specifier.split('?', 1)[0])
+    specifier = specifier.split('?', 1)[0]
+    if specifier.rsplit('/', 1)[-1] in ('', '.', '..'):  # A directory, possibly the root: index only.
+        base = relative(directory_parts(file), specifier + '/index')
+        return [base + s for s in JS_EXTENSIONS] if base else []
+    base = relative(directory_parts(file), specifier)
     if base is None:
         return []
     suffix = PurePosixPath(base).suffix
@@ -293,14 +297,15 @@ JS_KINDS = {'function': 'function', 'class': 'class', 'interface': 'interface', 
 JS_MODIFIERS = frozenset(('export', 'default', 'declare', 'abstract', 'async'))
 JS_MEMBER_MODIFIERS = frozenset(('static', 'async', 'get', 'set', 'public', 'private', 'protected',
                                  'readonly', 'override', 'abstract', 'declare', 'accessor', '*'))
-JS_NOT_NAMES = frozenset(('extends', 'implements', 'from', 'of', 'in'))
-CONTINUES = frozenset('.,=([+-*/%&|^!?:<>~')
+JS_NOT_NAMES = frozenset(('extends', 'implements', 'in'))
+# A line may end after '>' (type arguments; an arrow is checked separately) or '!' (non-null).
+CONTINUES = frozenset('.,=([+-*/%&|^?:<~')
 
 
 def js_structure(file, content, records):
     code, strings = sanitize_js(content)
     t = Tokens(code, strings)
-    scopes, paren, pending, prev = [], 0, None, None
+    scopes, paren, pending, angle, prev = [], 0, None, 0, None
 
     def imports(k):
         value = t.string(k)
@@ -342,7 +347,7 @@ def js_structure(file, content, records):
                 entry.append((value, m))
 
     def declaration(k):
-        nonlocal pending
+        nonlocal pending, angle
         tok = t.value(k)
         if tok == 'module' and t.value(k + 1) == '.' and t.value(k + 2) == 'exports':
             if t.value(k + 3) == '=' and t.value(k + 4) != '=':
@@ -359,6 +364,8 @@ def js_structure(file, content, records):
             default = default or (exported and t.value(j) == 'default')
             j += 1
         if exported and j == k + 1:
+            if t.value(j) == 'type' and t.value(j + 1) in ('{', '*'):
+                j += 1
             if t.value(j) == '{':
                 export_list(j)
                 return
@@ -390,7 +397,7 @@ def js_structure(file, content, records):
         if exported and not default:
             export(name, j)
         if kind == 'class':
-            pending = (name, identity, paren, len(scopes))
+            pending, angle = (name, identity, paren, len(scopes)), 0
 
     def member(k, owner):
         j, modifiers = k, []
@@ -422,13 +429,17 @@ def js_structure(file, content, records):
                 clause(k)
             elif tok == 'require' and t.value(k + 1) == '(' and t.value(k + 3) in (')', ','):
                 imports(k + 2)
-        start = prev is None or prev in (';', '{', '}') or (newline and prev not in CONTINUES)
+        start = prev is None or prev in (';', '{', '}') or (
+            newline and prev not in CONTINUES and not (prev == '>' and t.value(k - 2) == '='))
         if start and not scopes and paren == 0:
             declaration(k)
         elif start and scopes and scopes[-1][0] is not None and paren == scopes[-1][2]:
             member(k, (scopes[-1][0], scopes[-1][1]))
+        header = pending and pending[2] == paren and pending[3] == len(scopes)
+        if header and (tok == '<' or tok == '>' and prev != '='):
+            angle += 1 if tok == '<' else -1
         if tok == '{':
-            if pending and pending[2] == paren and pending[3] == len(scopes):
+            if header and not angle:  # Inside type arguments a brace opens a type literal.
                 scopes.append((pending[0], pending[1], paren))
                 pending = None
             else:
@@ -437,7 +448,7 @@ def js_structure(file, content, records):
             if not scopes:
                 raise SyntaxError('unbalanced braces')
             scopes.pop()
-        elif tok == ';' and pending and pending[2] == paren and pending[3] == len(scopes):
+        elif tok == ';' and header:
             pending = None
         elif tok in '([':
             paren += 1
@@ -560,7 +571,8 @@ def swift_structure(file, content, records):
     scopes, paren, pending, prev = [], 0, None, None  # scope: (label|None, id|None, paren)
     for k, (tok, line, offset, newline) in enumerate(t.items):
         if prev not in ('.', '\\'):
-            if tok in SWIFT_CANCEL and pending and pending[2] == paren and pending[3] == len(scopes):
+            if (tok in SWIFT_CANCEL and pending and pending[2] == paren and pending[3] == len(scopes)
+                    and not (tok == 'class' and prev in (':', ','))):  # `protocol P: class` is a bound.
                 pending = None
             if tok == 'import':
                 j = k + 1 + (t.value(k + 1) in SWIFT_IMPORT_KINDS)
@@ -847,12 +859,16 @@ FENCE_END = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*$')
 ATX = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
 SETEXT = re.compile(r'^ {0,3}(=+|-+)[ \t]*$')
 DEFINITION = re.compile(r'^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s<>]+)>?')
-INLINE = re.compile(r'(?<!!)\[[^\]\n]*\]\([ \t]*<?([^\s()<>]+)>?'
+# Link text may hold images, whose own targets are not links.
+INLINE = re.compile(r'(?<!!)\[[^\[\]\n]*(?:(?<=!)\[[^\[\]\n]*\][^\[\]\n]*)*\]\([ \t]*<?([^\s()<>]+)>?'
                     r'(?:[ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\)))?[ \t]*\)')
 CODE_SPAN = re.compile(r'(`+).*?\1')
 CODE_OR_COMMENT = re.compile(CODE_SPAN.pattern + r'|<!--(?:.*?-->)?')
 LINK_TEXT = re.compile(r'!?\[([^\]\n]*)\]\([^)\n]*\)')
 BLOCK_START = re.compile(r' {0,3}(?:[-*+>|]|\d+[.)])(?:\s|$)')
+LIST_START = re.compile(r' {0,3}(?:[-*+]|1[.)])')  # Only these may interrupt a paragraph.
+# A list marker with text after it, but not a thematic break such as `* * *`.
+LIST_ITEM = re.compile(r' {0,3}(?!([-*]) *(?:\1 *){2,}$)(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?=\S)| (?= +\S))')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
 
 
@@ -862,6 +878,23 @@ def front_matter(lines):
             if line.strip() in ('---', '...'):
                 return number
     return 0
+
+
+def list_content(line, items, fence):
+    """Return line without the indentation and markers of its list items.
+
+    items holds the content columns of the open items. Inside a fence it does not change."""
+    line = line.expandtabs(4)
+    column = len(line) - len(line.lstrip(' '))
+    if fence is None:
+        while items and column < items[-1]:
+            items.pop()
+        item = LIST_ITEM.match(line, items[-1] if items else 0)
+        while item:
+            items.append(item.end())
+            column = item.end()
+            item = LIST_ITEM.match(line, item.end())
+    return line[min(column, items[-1]):] if items else line
 
 
 def strip_comments(line):
@@ -881,7 +914,7 @@ def strip_comments(line):
 def markdown_structure(file, content, records):
     base, lines = directory_parts(file), content.splitlines()
     skip = front_matter(lines)
-    fence, comment, stack, paragraph, boundary = None, False, [], None, True
+    fence, comment, stack, paragraph, boundary, items = None, False, [], None, True, []
 
     def link(target, number):
         if not usable(target) or target.startswith(('/', '#')) or SCHEME.match(target):
@@ -902,12 +935,15 @@ def markdown_structure(file, content, records):
     for number, line in enumerate(lines, 1):
         if number <= skip:
             continue
+        inner = line
+        if (items or boundary or LIST_START.match(line)) and not comment and line.strip():
+            inner = list_content(line, items, fence)
         if fence is not None:
-            marker = FENCE_END.match(line)
+            marker = FENCE_END.match(inner)
             if marker and marker.group(1).startswith(fence):
                 fence = None
             continue
-        marker = None if comment else FENCE.match(line)
+        marker = None if comment else FENCE.match(inner)
         if marker:
             fence, paragraph, boundary = marker.group(1), None, True
             continue
@@ -920,7 +956,7 @@ def markdown_structure(file, content, records):
         if not line.strip():
             paragraph, boundary = None, True
             continue
-        if line.startswith(('    ', '\t')):
+        if inner.startswith(('    ', '\t')):
             paragraph, boundary = None, False
             continue
         text = CODE_SPAN.sub('', line)
@@ -939,7 +975,7 @@ def markdown_structure(file, content, records):
                 link(definition.group(2), number)
                 paragraph = None
             else:
-                eligible = boundary and not BLOCK_START.match(line)
+                eligible = boundary and not BLOCK_START.match(line) and not line.startswith(('    ', '\t'))
                 paragraph = (number, line) if eligible else None
             boundary = False
         for match in INLINE.finditer(text):
@@ -953,7 +989,7 @@ PEP508_NAME = re.compile(r'\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)')
 GO_PATH = re.compile(r'[A-Za-z0-9][\w.~+/-]*\Z')
 ACTION = re.compile(r'[A-Za-z0-9][\w.-]*(?:/[\w.-]+)+\Z')
 USES = re.compile(r'^\s*(?:-\s+)?uses:\s*(["\']?)([^\s"\'#]+)\1\s*(?:#.*)?$')
-BLOCK_SCALAR = re.compile(r'^(\s*)(?:-\s+)?[^#\s][^#]*?:\s*[|>][-+0-9]*\s*(?:#.*)?$')
+BLOCK_SCALAR = re.compile(r'^(\s*(?:-\s+)?)[^#\s][^#]*?:\s*[|>][-+0-9]*\s*(?:#.*)?$')
 
 
 def dependencies(records, names, pattern):
@@ -1052,12 +1088,11 @@ def workflow(file, content, records):
         if value.startswith('./'):
             # Local actions and reusable workflows resolve from the repository root.
             target = relative([], value[2:])
-            if target is None:
-                candidates = []
-            elif target.endswith(('.yml', '.yaml')):
+            if target and target.endswith(('.yml', '.yaml')):
                 candidates = [target]
             else:
-                candidates = [target + '/action.yml', target + '/action.yaml']
+                candidates = [relative([], value[2:] + name) for name in ('/action.yml', '/action.yaml')]
+                candidates = [c for c in candidates if c]
             records.reference('uses', value, number, candidates, 'first')
             continue
         label = value if value.startswith('docker://') else value.split('@', 1)[0]
