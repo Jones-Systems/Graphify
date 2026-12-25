@@ -15,6 +15,11 @@ while IFS=$'\t' read -r corpus root tracked; do
   if [ -e "$GF_ROOT/$corpus/current" ] && [ "${FORCE:-0}" != "1" ]; then
     echo "[build-all] SKIP $corpus (current exists)"; skip=$((skip+1)); continue
   fi
+  case "$tracked" in
+    0|1) ;;
+    *) printf '[build-all] FAIL %s: tracked-only must be 0 or 1, got %q\n' "$corpus" "$tracked" | tee -a "$LOG" >&2
+       fail=$((fail+1)); failed="$failed $corpus(tracked-only)"; continue ;;
+  esac
   echo "[build-all] BUILD $corpus ($root)"
   if GF_TRACKED_ONLY="$tracked" "$TOOL_DIR/build-graph.sh" "$corpus" "$root" "" >> "$LOG" 2>&1; then
     pass=$((pass+1))
@@ -25,6 +30,7 @@ while IFS=$'\t' read -r corpus root tracked; do
   fi
 done < <(grep -v '^\s*$' "$MANIFEST" | grep -v '^#')
 
+[ $((pass+fail+skip)) -gt 0 ] || { echo "[build-all] no corpus rows in manifest: $MANIFEST" | tee -a "$LOG" >&2; exit 2; }
 SUMMARY=$(printf '{"wave_utc":"%s","passed":%d,"failed":%d,"skipped":%d,"failed_list":"%s"}' \
   "$(date -u +%FT%TZ)" "$pass" "$fail" "$skip" "$(echo "$failed" | xargs)")
 echo "$SUMMARY" | tee -a "$LOG"

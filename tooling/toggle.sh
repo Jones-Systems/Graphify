@@ -23,8 +23,8 @@ preserve_bundle() { # label dir-to-preserve
   local label="$1" src="$2"
   local dest="$PRESERVE/$(date -u +%Y%m%dT%H%M%SZ)-$label"
   mkdir -p "$dest"
-  cp -a "$src" "$dest/"
-  ( cd "$(dirname "$src")" && find "$(basename "$src")" -type f -print0 \
+  cp -aH "$src" "$dest/"  # -H: the skill itself may be a symlink; preserve what it points at
+  ( cd "$(dirname "$src")" && find -H "$(basename "$src")" -type f -print0 \
       | sort -z | xargs -0 sha256sum ) > "$dest/SHA256SUMS"
   ( cd "$dest" && sha256sum -c SHA256SUMS >/dev/null ) || die "preservation self-check failed; aborting before any live change (C26)"
   echo "$dest"
@@ -48,30 +48,41 @@ cmd_status() {
   if [ -f "$STATE" ]; then cat "$STATE"; else echo "state=unconfigured (never toggled; install-time default is active-by-construction)"; fi
 }
 
+hooks_unfinished() { # proposed-state from to: the skill was moved, then a wiring hook failed
+  [ ! -e "$2" ] && [ -d "$3" ] && grep -qs "^state=$1 " "$STATE"
+}
+
 cmd_disable() {
-  [ -d "$ACTIVE" ] || die "active skill dir not found: $ACTIVE"
-  [ -e "$DISABLED" ] && die "disabled sibling already exists: $DISABLED (refusing ambiguous state)"
-  local bundle; bundle=$(preserve_bundle "pre-disable" "$ACTIVE")
-  mkdir -p "$(dirname "$DISABLED")"
-  mv "$ACTIVE" "$DISABLED"          # same-filesystem rename: bytes+inode preserved (C27)
-  set_state "implementation-applied-verification-pending"
+  local bundle="by the interrupted run"
+  if ! hooks_unfinished "proposed" "$ACTIVE" "$DISABLED"; then
+    [ -d "$ACTIVE" ] || die "active skill dir not found: $ACTIVE"
+    [ -e "$DISABLED" ] && die "disabled sibling already exists: $DISABLED (refusing ambiguous state)"
+    bundle=$(preserve_bundle "pre-disable" "$ACTIVE")
+    mkdir -p "$(dirname "$DISABLED")"
+    set_state "proposed"
+    mv "$ACTIVE" "$DISABLED"          # same-filesystem rename: bytes+inode preserved (C27)
+  fi
   run_wiring disable
+  set_state "implementation-applied-verification-pending"
   echo "[toggle] disabled (preserved: $bundle)"
   echo "[toggle] status now implementation-applied-verification-pending; fresh-session verification required to declare temporarily-inactive-verified (C28)"
 }
 
 cmd_enable() {
-  [ -d "$DISABLED" ] || die "disabled skill dir not found: $DISABLED"
-  [ -e "$ACTIVE" ] && die "active dir already exists (refusing partial activation)"
-  preserve_bundle "pre-enable-inactive-state" "$DISABLED" >/dev/null   # C30: manifest inactive state first
-  mv "$DISABLED" "$ACTIVE"
-  set_state "restored-verification-pending"
+  if ! hooks_unfinished "reactivation-proposed" "$DISABLED" "$ACTIVE"; then
+    [ -d "$DISABLED" ] || die "disabled skill dir not found: $DISABLED"
+    [ -e "$ACTIVE" ] && die "active dir already exists (refusing partial activation)"
+    preserve_bundle "pre-enable-inactive-state" "$DISABLED" >/dev/null   # C30: manifest inactive state first
+    set_state "reactivation-proposed"
+    mv "$DISABLED" "$ACTIVE"
+  fi
   run_wiring enable
+  set_state "restored-verification-pending"
   echo "[toggle] enabled; fresh-session verification required to declare active-verified (C28)"
 }
 
 cmd_verify() { # records verified terminal states after an external fresh-session check
-  local st; st=$(sed -n 's/^state=\([^ ]*\).*/\1/p' "$STATE" 2>/dev/null)
+  local st; st=$(sed -n 's/^state=\([^ ]*\).*/\1/p' "$STATE" 2>/dev/null) || true
   case "$st" in
     implementation-applied-verification-pending) set_state "temporarily-inactive-verified"; echo "[toggle] verified inactive" ;;
     restored-verification-pending)               set_state "active-verified";             echo "[toggle] verified active" ;;

@@ -26,10 +26,12 @@ flock -n 9 || { echo "[build] deferred_lock: another build holds the host lock (
 
 ROOT="$REPO${CHUNK:+/$CHUNK}"
 [ -d "$ROOT" ] || { echo "missing root $ROOT"; exit 2; }
+if [ -n "$POLICY" ] && [ ! -f "$POLICY" ]; then echo "missing policy file $POLICY"; exit 2; fi
 POLICY="${POLICY:-$GF_ROOT/$CORPUS/policy/ignore.rules}"
 RUN="$GF_ROOT/$CORPUS/runs/$(date -u +%Y%m%dT%H%M%SZ)-$(echo "${CHUNK:-full}" | tr '/' '-')"
 STAGE="$GF_ROOT/$CORPUS/staging/view"
-mkdir -p "$RUN/graphify-out" "$GF_ROOT/$CORPUS/policy"
+mkdir -p "$GF_ROOT/$CORPUS/runs" "$GF_ROOT/$CORPUS/policy"
+mkdir "$RUN" "$RUN/graphify-out"  # never write into an earlier run
 [ -f "$POLICY" ] || printf '# corpus policy: see WORK-NOTE D6 + global denies\n' > "$POLICY"
 
 mem_guard start
@@ -151,7 +153,8 @@ mem_guard post-extract
 python3 "$TOOL_DIR/validate.py" "$RUN/graphify-out/graph.json" "$STAGE" "$RUN/preflight.json" "$RUN" "$GF_ROOT/tool/PIN.json" \
   || { echo "[build] BLOCKED by validator"; exit 47; }
 
-printf '%s\n' "{\"corpus\":\"$CORPUS\",\"chunk\":\"${CHUNK:-full}\",\"source_root\":\"$ROOT\",\"staging\":\"$STAGE\",\"run\":\"$RUN\",\"built_utc\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"mode\":\"structural-offline\",\"status\":\"built-validation-recorded\"}" > "$RUN/build-meta.json"
+python3 -c 'import json, sys; print(json.dumps(dict(zip(("corpus", "chunk", "source_root", "staging", "run", "built_utc", "mode", "status"), sys.argv[1:]))))' \
+  "$CORPUS" "${CHUNK:-full}" "$ROOT" "$STAGE" "$RUN" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" structural-offline built-validation-recorded > "$RUN/build-meta.json"
 : # staging kept at fixed path — deterministic extractor IDs (L63 fix)
 echo "[build] complete: $RUN"
 echo "[build] NOT promoted — repoint current only via promote.sh after independent verification (ENG-C13)"
