@@ -1,0 +1,10 @@
+#!/bin/bash
+# usage: heavy CMD...   Runs CMD holding one of two machine-wide slots, so at most two heavy commands run at once.
+S=/tmp/claude-0/s/933622891086/scratchpad
+while :; do
+  for n in 1 2; do
+    exec 8>$S/slot$n
+    if flock -n 8; then "$@" 8>&-; exit $?; fi
+  done
+  sleep 0.3
+done

@@ -1,0 +1,255 @@
+--- /home/user/wt/a5/tooling/structural_languages.py	2026-12-25 07:27:41.360839444 +0000
++++ fix/tooling/structural_languages.py	2026-12-25 07:48:49.789765687 +0000
+@@ -277,7 +277,11 @@
+     """Ordered relative-resolution candidates; bare names and aliases have none."""
+     if not (specifier.startswith(('./', '../')) or specifier in ('.', '..')):
+         return []
+-    base = relative(directory_parts(file), specifier.split('?', 1)[0])
++    specifier = specifier.split('?', 1)[0]
++    if specifier.endswith('/') or specifier.rsplit('/', 1)[-1] in ('.', '..'):  # a directory, maybe the root
++        base = relative(directory_parts(file), specifier + '/index')
++        return [base + s for s in JS_EXTENSIONS] if base else []
++    base = relative(directory_parts(file), specifier)
+     if base is None:
+         return []
+     suffix = PurePosixPath(base).suffix
+@@ -293,8 +297,11 @@
+ JS_MODIFIERS = frozenset(('export', 'default', 'declare', 'abstract', 'async'))
+ JS_MEMBER_MODIFIERS = frozenset(('static', 'async', 'get', 'set', 'public', 'private', 'protected',
+                                  'readonly', 'override', 'abstract', 'declare', 'accessor', '*'))
+-JS_NOT_NAMES = frozenset(('extends', 'implements', 'from', 'of', 'in'))
+-CONTINUES = frozenset('.,=([+-*/%&|^!?:<>~')
++JS_NOT_NAMES = frozenset(('extends', 'implements', 'in'))
++CONTINUES = frozenset('.,=([+-*/%&|^?:<~')
++
++# A brace after one of these in a class header opens a type literal, not the body.
++TYPE_LITERAL = frozenset('<,=&|:?')
+ 
+ 
+ def js_structure(file, content, records):
+@@ -359,6 +366,8 @@
+             default = default or (exported and t.value(j) == 'default')
+             j += 1
+         if exported and j == k + 1:
++            if t.value(j) == 'type' and t.value(j + 1) == '{':
++                j += 1
+             if t.value(j) == '{':
+                 export_list(j)
+                 return
+@@ -422,13 +431,15 @@
+                 clause(k)
+             elif tok == 'require' and t.value(k + 1) == '(' and t.value(k + 3) in (')', ','):
+                 imports(k + 2)
+-        start = prev is None or prev in (';', '{', '}') or (newline and prev not in CONTINUES)
++        start = prev is None or prev in (';', '{', '}') or (
++            newline and prev not in CONTINUES and not (prev == '>' and t.value(k - 2) == '='))
+         if start and not scopes and paren == 0:
+             declaration(k)
+         elif start and scopes and scopes[-1][0] is not None and paren == scopes[-1][2]:
+             member(k, (scopes[-1][0], scopes[-1][1]))
+         if tok == '{':
+-            if pending and pending[2] == paren and pending[3] == len(scopes):
++            if (pending and pending[2] == paren and pending[3] == len(scopes)
++                    and prev not in TYPE_LITERAL):
+                 scopes.append((pending[0], pending[1], paren))
+                 pending = None
+             else:
+@@ -560,7 +571,8 @@
+     scopes, paren, pending, prev = [], 0, None, None  # scope: (label|None, id|None, paren)
+     for k, (tok, line, offset, newline) in enumerate(t.items):
+         if prev not in ('.', '\\'):
+-            if tok in SWIFT_CANCEL and pending and pending[2] == paren and pending[3] == len(scopes):
++            if (tok in SWIFT_CANCEL and not (tok == 'class' and prev in (':', ','))
++                    and pending and pending[2] == paren and pending[3] == len(scopes)):
+                 pending = None
+             if tok == 'import':
+                 j = k + 1 + (t.value(k + 1) in SWIFT_IMPORT_KINDS)
+@@ -767,33 +779,47 @@
+ SHELL_FUNCTION = re.compile(
+     r'[ \t]*(?:function[ \t]+([A-Za-z_][\w:.-]*)[ \t]*(?:\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*'
+     r'\([ \t]*\))[ \t]*(?:\{|\(|$)')
+-HEREDOC = re.compile(r'(?<!<)<<(-?)[ \t]*(["\']?)([A-Za-z_][\w.-]*)\2')
++HEREDOC = re.compile(r'(?<!<)<<(-?)[ \t]*(?:(["\'])([^"\'\n]+)\2|\\?([A-Za-z_][\w.-]*))')
+ SCRIPT_DIRECTORY = re.compile(
+     r'(?:\$\(\s*dirname\s+(?:\$0|\$\{0\}|\$\{BASH_SOURCE(?:\[0\])?\}|\$BASH_SOURCE)\s*\)'
+     r'|\$\{BASH_SOURCE(?:\[0\])?%/\*\}|\$\{0%/\*\})/')
+ 
+ 
+-def shell_code(line, quote):
+-    """Return (line before an unquoted comment, quote state at the line end)."""
+-    i, n = 0, len(line)
++def shell_code(line, state):
++    """Return (line before an unquoted comment, whether each kept character is quoted).
++
++    state is the stack of open contexts, updated in place: ' " $ (for $'...') and ( for a
++    command substitution inside double quotes, whose text is code again."""
++    i, n, quoted = 0, len(line), []
+     while i < n:
+-        c = line[i]
+-        if quote == "'":
++        c, top, step = line[i], state[-1] if state else None, 1
++        quoted.append(top not in (None, '('))
++        if top == "'":
+             if c == "'":
+-                quote = None
+-        elif quote == '"':
+-            if c == '\\':
+-                i += 1
+-            elif c == '"':
+-                quote = None
++                state.pop()
+         elif c == '\\':
+-            i += 1
++            step = 2
++        elif top == '$':
++            if c == "'":
++                state.pop()
++        elif top == '"':
++            if c == '"':
++                state.pop()
++            elif line.startswith('$(', i):
++                state.append('(')
++                step = 2
++        elif line.startswith("$'", i):
++            state.append('$')
++            step = 2
+         elif c in '\'"':
+-            quote = c
++            state.append(c)
+         elif c == '#' and (i == 0 or line[i - 1] in ' \t;&|('):
+-            return line[:i], quote
+-        i += 1
+-    return line, quote
++            return line[:i], quoted
++        elif top == '(' and c in '()':
++            state.append('(') if c == '(' else state.pop()
++        quoted.extend(quoted[-1:] * (step - 1))
++        i += step
++    return line, quoted
+ 
+ 
+ def shell_candidates(file, word):
+@@ -813,17 +839,24 @@
+ 
+ 
+ def shell_structure(file, content, records):
+-    quote, heredoc = None, None
+-    for number, line in enumerate(content.splitlines(), 1):
+-        if heredoc is not None:
+-            if (line.lstrip('\t') if heredoc[1] else line) == heredoc[0]:
+-                heredoc = None
+-            continue
+-        quoted = quote is not None
+-        code, quote = shell_code(line, quote)
+-        if quoted:
++    state, heredocs = [], []
++    for number, line in enumerate(content.split('\n'), 1):
++        line = line.rstrip('\r')
++        if heredocs:
++            if (line.lstrip('\t') if heredocs[0][1] else line) == heredocs[0][0]:
++                heredocs.pop(0)
++            continue
++        inside = bool(state)
++        code, quoted = shell_code(line, state)
++        for here in HEREDOC.finditer(code):
++            k = here.start()
++            if not quoted[k] and code.rfind('((', 0, k) <= code.rfind('))', 0, k):
++                heredocs.append((here.group(3) or here.group(4), bool(here.group(1))))
++        if inside:
+             continue  # The line starts inside a multi-line string.
+         for match in SHELL_SOURCE.finditer(code):
++            if quoted[match.start(1) - 1]:
++                continue  # Text of a message, not a command.
+             word = match.group(1).replace('"', '').replace("'", '')
+             if usable(word):
+                 records.reference('sources', word, number, shell_candidates(file, word), 'unique')
+@@ -832,10 +865,7 @@
+             name = function.group(1) or function.group(2)
+             identity = records.node('function', name, number)
+             records.edge(records.file_id, identity, 'contains')
+-        here = HEREDOC.search(code)
+-        if here:
+-            heredoc = (here.group(3), bool(here.group(1)))
+-    if quote is not None or heredoc is not None:
++    if state or heredocs:
+         raise SyntaxError('unterminated quote or heredoc')
+ 
+ 
+@@ -847,10 +877,11 @@
+ ATX = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
+ SETEXT = re.compile(r'^ {0,3}(=+|-+)[ \t]*$')
+ DEFINITION = re.compile(r'^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s<>]+)>?')
+-INLINE = re.compile(r'(?<!!)\[[^\]\n]*\]\([ \t]*<?([^\s()<>]+)>?'
++INLINE = re.compile(r'(?<!!)\[(?:[^\[\]\n]|(?<=!)\[[^\[\]\n]*\])*\]\([ \t]*<?([^\s()<>]+)>?'
+                     r'(?:[ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\)))?[ \t]*\)')
+ CODE_SPAN = re.compile(r'(`+).*?\1')
+ CODE_OR_COMMENT = re.compile(CODE_SPAN.pattern + r'|<!--(?:.*?-->)?')
++LIST_ITEM = re.compile(r' {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?=\S)| (?= )| *$)')
+ LINK_TEXT = re.compile(r'!?\[([^\]\n]*)\]\([^)\n]*\)')
+ BLOCK_START = re.compile(r' {0,3}(?:[-*+>|]|\d+[.)])(?:\s|$)')
+ SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
+@@ -882,6 +913,7 @@
+     base, lines = directory_parts(file), content.splitlines()
+     skip = front_matter(lines)
+     fence, comment, stack, paragraph, boundary = None, False, [], None, True
++    items, indented = [], False  # content columns of the open list items; inside indented code
+ 
+     def link(target, number):
+         if not usable(target) or target.startswith(('/', '#')) or SCHEME.match(target):
+@@ -902,12 +934,24 @@
+     for number, line in enumerate(lines, 1):
+         if number <= skip:
+             continue
++        inner = line.expandtabs(4)
++        column = len(inner) - len(inner.lstrip(' '))
++        if inner.strip() and not comment:
++            while items and column < items[-1]:
++                items.pop()
++                fence = None  # A fence ends with its list item.
++        inner = inner[items[-1]:] if items else inner
+         if fence is not None:
+-            marker = FENCE_END.match(line)
++            marker = FENCE_END.match(inner)
+             if marker and marker.group(1).startswith(fence):
+                 fence = None
+             continue
+-        marker = None if comment else FENCE.match(line)
++        item = None if comment or indented else LIST_ITEM.match(inner)
++        while item:
++            items.append((items[-1] if items else 0) + item.end())
++            inner, boundary = inner[item.end():], True
++            item = LIST_ITEM.match(inner)
++        marker = None if comment else FENCE.match(inner)
+         if marker:
+             fence, paragraph, boundary = marker.group(1), None, True
+             continue
+@@ -920,7 +964,8 @@
+         if not line.strip():
+             paragraph, boundary = None, True
+             continue
+-        if line.startswith(('    ', '\t')):
++        indented = inner.startswith('    ') and (boundary or indented)
++        if indented:
+             paragraph, boundary = None, False
+             continue
+         text = CODE_SPAN.sub('', line)
+@@ -953,7 +998,7 @@
+ GO_PATH = re.compile(r'[A-Za-z0-9][\w.~+/-]*\Z')
+ ACTION = re.compile(r'[A-Za-z0-9][\w.-]*(?:/[\w.-]+)+\Z')
+ USES = re.compile(r'^\s*(?:-\s+)?uses:\s*(["\']?)([^\s"\'#]+)\1\s*(?:#.*)?$')
+-BLOCK_SCALAR = re.compile(r'^(\s*)(?:-\s+)?[^#\s][^#]*?:\s*[|>][-+0-9]*\s*(?:#.*)?$')
++BLOCK_SCALAR = re.compile(r'^(\s*(?:-\s+)?)[^#\s][^#]*?:\s*[|>][-+0-9]*\s*(?:#.*)?$')
+ 
+ 
+ def dependencies(records, names, pattern):
+@@ -1052,7 +1097,9 @@
+         if value.startswith('./'):
+             # Local actions and reusable workflows resolve from the repository root.
+             target = relative([], value[2:])
+-            if target is None:
++            if value == './':
++                candidates = ['action.yml', 'action.yaml']
++            elif target is None:
+                 candidates = []
+             elif target.endswith(('.yml', '.yaml')):
+                 candidates = [target]
