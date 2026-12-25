@@ -439,11 +439,13 @@ real graph freshness, server synchronization or a legacy replacement.
 
 ## Incremental Structural Builds From A Bare Mirror
 
-These source helpers are not yet in an installed portable release closure;
-the fixed five-helper release does not contain them. Use an exact checkout or
-a later separately installed release that includes `graph_refresh_incremental.py`,
+The default `v1` closure does not contain these source helpers; closures
+[`v2`](#portable-release-closure-v2) and [`v3`](#portable-release-closure-v3)
+do. Use an exact checkout or a separately installed and verified release of
+one of those, which includes `graph_refresh_incremental.py`,
 `fragment_cache.py`, `runtime_identity.py`, `refresh_adapter_structural.py` and
-`graph_catalog.py` in one `tooling/` directory.
+`graph_catalog.py` in one `tooling/` directory. Local Git must support
+`--no-lazy-fetch`; with older Git every run fails with `git read failed`.
 
 1. Prepare a producer-owned bare mirror holding the selected commit, an
    existing stable lock file, an owner-only `state_root`, and a new destination
@@ -477,7 +479,7 @@ Each of those needs its own authorization, binding and readback.
 ## Portable Release Closure V2
 
 `tooling/install_portable.py` selects one closure per command with
-`--closure v1|v2`; omitting it selects `v1`. Closure `v1` is the
+`--closure v1|v2|v3`; omitting it selects `v1`. Closure `v1` is the
 `graphify-portable-release/v1` five-helper release described in
 [native portable source installation](#native-portable-source-installation),
 and its manifest shape is unchanged. Closure `v2` is the closed
@@ -593,8 +595,9 @@ python3 -I -B /RELEASE/tooling/semantic_batch.py verify \
 Pass the same rate card to `verify` if the plan used one. Verification writes
 nothing. It recomputes the plan from the current inputs, so a changed build
 state, baseline or rate card refuses it as stale, as does a hand-edited plan.
-It refuses when the plan or approval has expired, or when `approved_at` falls
-before plan creation or after the check. It also refuses a mismatched plan
+It refuses when the plan or approval has expired, when the approval expires
+after the plan, or when `approved_at` falls before plan creation or after the
+check. It also refuses a mismatched plan
 SHA256, build-state set or approver. The required ceiling order is: estimated
 total tokens <= approved `token_ceiling` <= requested ceiling. Exit status is 0
 only for `planned` or `verified`; `refused` and `failed` exit 1.

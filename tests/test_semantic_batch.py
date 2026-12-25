@@ -412,8 +412,10 @@ class StaticGuardTests(unittest.TestCase):
             self.assertNotIn(word, source)
 
     def test_fresh_import_loads_no_network_or_process_modules(self):
-        code = ('import sys; sys.path.insert(0, sys.argv[1]); import semantic_batch; '
-                'print(",".join(sorted(m for m in sys.modules if m.split(".")[0] in sys.argv[2:])))')
+        # pathlib itself loads urllib.parse on Python 3.11 and 3.12; count only what this tool adds.
+        code = ('import pathlib, sys; before = set(sys.modules); '
+                'sys.path.insert(0, sys.argv[1]); import semantic_batch; '
+                'print(",".join(sorted(m for m in set(sys.modules) - before if m.split(".")[0] in sys.argv[2:])))')
         result = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(TOOLING), *self.FORBIDDEN],
                                 capture_output=True, text=True, timeout=60, env={}, cwd='/')
         self.assertEqual(result.returncode, 0, result.stderr)
