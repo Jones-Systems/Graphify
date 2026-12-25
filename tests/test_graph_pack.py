@@ -179,6 +179,8 @@ class GraphPackTests(unittest.TestCase):
             lambda d: d['inventory']['files'][0].update(coverage='complete'),
             lambda d: d['inventory']['files'].append(d['inventory']['files'][0]),
             lambda d: d['graph']['nodes'][0].update(source_file='not-admitted.py'),
+            lambda d: d['graph']['nodes'][0].update(source_file=['a.py']),
+            lambda d: d['graph']['links'][0].update(source_file='./a.py'),
             lambda d: d['validation'].update(covered_segments_by_file={'not-admitted.py': []}),
         ]
         with fixture() as (root, documents):
@@ -226,6 +228,16 @@ class GraphPackTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'output archive too large'):
                     packer.pack(inputs, root / 'large')
             self.assertFalse((root / 'large').exists())
+
+    def test_strict_json_item_limit_is_per_call(self):
+        raw = packer.encoded(dict(x=[0, 1, 2]))
+        self.assertEqual(packer.strict_json(raw), dict(x=[0, 1, 2]))
+        self.assertEqual(packer.strict_json(raw, 5), dict(x=[0, 1, 2]))
+        with self.assertRaisesRegex(ValueError, 'JSON resource limit exceeded'):
+            packer.strict_json(raw, 4)
+        with patch.object(packer, 'MAX_DEPTH', 1):
+            with self.assertRaisesRegex(ValueError, 'JSON resource limit exceeded'):
+                packer.strict_json(raw, 5)
 
     def test_existing_directory_file_and_dangling_symlink_untouched(self):
         with fixture() as (root, documents):

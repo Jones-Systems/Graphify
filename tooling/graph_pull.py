@@ -68,7 +68,7 @@ def main(argv=None):
     for sig in (signal.SIGTERM,signal.SIGINT): old[sig]=signal.signal(sig,cancel)
     try:
         result=pull(args.catalog,args.destination,args.repo,args.catalog_sha256);code=0
-    except (ValueError,OSError,tarfile.TarError,KeyboardInterrupt,KeyError,TypeError) as exc:
+    except (ValueError,OSError,tarfile.TarError,KeyboardInterrupt,KeyError,TypeError,RecursionError) as exc:
         result=dict(schema='graphify-pull-result/v1',status='error',error=str(exc)[:500]);code=1
     finally:
         for sig,handler in old.items():signal.signal(sig,handler)

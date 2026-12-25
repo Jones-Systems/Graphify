@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
+import json
 from pathlib import Path
 import signal
 import sys
@@ -22,6 +24,11 @@ class GraphPullTests(unittest.TestCase):
             (root/'archives'/'repo.tar.gz').write_bytes(b'bad')
             with self.assertRaises(reader.StoreError):puller.pull(path,root/'failed',[REPO])
             self.assertFalse((root/'failed').exists());self.assertTrue(path.exists())
+    def test_deeply_nested_catalog_is_a_json_error(self):
+        with store() as (root,path,c):
+            path.write_text('['*100000);out=io.StringIO()
+            with redirect_stdout(out):self.assertEqual(puller.main(['--catalog',str(path),'--destination',str(root/'failed'),'--repo',REPO]),1)
+            self.assertEqual(json.loads(out.getvalue())['status'],'error');self.assertFalse((root/'failed').exists())
     def test_failure_cancel_cleanup(self):
         with store() as (root,path,c):
             for error in (OSError('failure'),KeyboardInterrupt('cancelled')):

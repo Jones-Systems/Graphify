@@ -158,11 +158,12 @@ def read_graph(catalog_path, entry):
     require(entry_key(manifest.get('source')) == entry_key(entry['source']), 'archive source identity mismatch')
     hashes = json.loads(content['enriched/hashes.json'])
     require(isinstance(hashes, dict) and isinstance(manifest.get('files'), dict), 'invalid hash manifests')
-    for name in wanted - {'archive-manifest.json'}:
-        require(valid_hash(manifest['files'].get(name)) and digest(content[name]) == manifest['files'][name], 'member checksum mismatch')
+    digests = {name: digest(content[name]) for name in wanted - {'archive-manifest.json'}}
+    for name in digests:
+        require(valid_hash(manifest['files'].get(name)) and digests[name] == manifest['files'][name], 'member checksum mismatch')
         if name != 'enriched/hashes.json':
-            require(valid_hash(hashes.get(name.removeprefix('enriched/'))) and digest(content[name]) == hashes[name.removeprefix('enriched/')], 'enriched checksum mismatch')
-    graph = json.loads(content['enriched/graph.json'])
+            require(valid_hash(hashes.get(name.removeprefix('enriched/'))) and digests[name] == hashes[name.removeprefix('enriched/')], 'enriched checksum mismatch')
+    graph = json.loads(content.pop('enriched/graph.json'))  # release the raw bytes before traversal
     require(isinstance(graph, dict) and graph.get('built_at_commit') == entry['source']['head'], 'graph source head mismatch')
     require(graph.get('directed') is True and isinstance(graph.get('nodes'), list) and isinstance(graph.get('links'), list), 'malformed directed graph')
     nodes = {}
@@ -194,7 +195,7 @@ def read_graph(catalog_path, entry):
     coverage['covered_files'] = len(segments) if isinstance(segments, dict) else None
     coverage['exclusions'] = validation.get('exclusions', 'not_reported')
     coverage['verification'] = 'archive, required member hashes, source identity, all graph endpoints'
-    return graph, nodes, digest(content['enriched/graph.json']), coverage
+    return graph, nodes, digests['enriched/graph.json'], coverage
 
 def envelope():
     return dict(schema='graphify-reader-result/v1', reader_version=VERSION, status='ok', catalog_sha256=None, repository=None, source_head=None, archive_sha256=None, graph_sha256=None, validation_coverage=None, freshness={'status': 'unknown'}, results=[], truncation_reason=None, hints=['Confirm consequential claims in current canonical sources.'])
@@ -202,10 +203,34 @@ def envelope():
 def serialize(result):
     return json.dumps(result, ensure_ascii=True, separators=(',', ':')).encode('utf-8')
 
+def without_content(value):
+    if isinstance(value, dict) and isinstance(value.get('references'), list):
+        return dict(value, references=[], truncated=True)
+    return dict(status='omitted_for_byte_budget', **({'count': len(value)} if isinstance(value, list) else {}))
+
 def bounded_output(result, budget):
-    while len(serialize(result)) + 1 > budget and result['results']:
-        result['results'].pop()
+    size = len(serialize(result)) + 1
+    results, coverage = result['results'], result['validation_coverage']
+    records = [len(serialize(r)) + 1 for r in results] if size > budget else []
+    if size > budget and isinstance(coverage, dict):
+        # Coverage qualifies the results: it gives way while it fills over a quarter of the budget or displaces every result.
+        sizes = {k: len(serialize(v)) for k, v in coverage.items()}
+        long = sorted((k for k in sizes if sizes[k] > 256), key=lambda k: (k in ('limitations', 'exclusions'), -sizes[k]))
+        hints, reduced = result['hints'], []
+        while long and size > budget and (len(serialize(coverage)) > budget // 4 or size - sum(records[1:]) > budget):
+            key = long.pop(0)
+            reduced.append(key)
+            coverage[key] = without_content(coverage[key])
+            result['hints'] = hints + ['Coverage content omitted to fit byte budget: ' + ', '.join(reduced) + '. Raise --max-bytes to read it.']
+            size = len(serialize(result)) + 1
+    if size > budget and results:
         result['truncation_reason'] = 'byte_budget'
+        size = len(serialize(result)) + 1
+        while results:
+            results.pop()
+            size -= records.pop() - (not records)
+            if size <= budget:
+                break
     if len(serialize(result)) + 1 > budget:
         result['validation_coverage'] = {'status': 'omitted_for_byte_budget'}
         result['hints'] = ['Metadata omitted to fit byte budget.']
@@ -284,7 +309,7 @@ def query(args):
                 if direction in ('out','both'): adjacency.setdefault(edge['source'],[]).append((edge['target'],edge))
                 if direction in ('in','both'): adjacency.setdefault(edge['target'],[]).append((edge['source'],edge))
             depth = args.depth if args.command=='neighbors' else args.max_hops
-            queue=deque([(start,0)]); visited={start}; predecessor={}; examined=0; found=start == getattr(args,'to_id',None); hit_hop=False
+            queue=deque([(start,0)]); visited={start}; listed=set(); predecessor={}; examined=0; found=start == getattr(args,'to_id',None); hit_hop=False
             while queue and not found:
                 current,level=queue.popleft()
                 if level == depth:
@@ -293,7 +318,8 @@ def query(args):
                     if examined >= args.max_explored:
                         result['truncation_reason']='exploration_limit'; queue.clear(); break
                     examined+=1
-                    if args.command=='neighbors': result['results'].append(dict(node=nodes[nxt],edge=edge,depth=level+1))
+                    if args.command=='neighbors' and id(edge) not in listed:
+                        listed.add(id(edge)); result['results'].append(dict(node=nodes[nxt],edge=edge,depth=level+1))
                     if nxt not in visited:
                         visited.add(nxt); predecessor[nxt]=current; queue.append((nxt,level+1))
                     if args.command=='path' and nxt==args.to_id:
