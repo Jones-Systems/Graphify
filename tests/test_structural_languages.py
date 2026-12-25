@@ -342,6 +342,30 @@ class LanguageFixtureTests(unittest.TestCase):
         self.assertFalse({t for s, k, t in links(r) if s == f and t == 'src/fake.ts'})
         self.assertEqual(unresolved(r, f), set())
 
+    def test_markdown_continues_after_one_line_code_and_mentioned_comment(self):
+        # Each file is one ordinary page whose code must not swallow the rest of it.
+        after = b'\n## After\n[link](../src/app.ts)\n'
+        pages = {
+            'one_line': b'# Top\n```npm test```\n',
+            'closing_text': b'# Top\n```text\n``` not a close\n## Code\n[code](../src/fake.ts)\n```\n',
+            'comment_in_code': b'# Top\nMarkers start with `<!--` in the source.\n',
+            'code_in_comment': b'# Top\n<!-- `a -->\n',
+        }
+        for name, page in pages.items():
+            with self.subTest(name), scratch() as root:
+                file = 'docs/page.md'
+                result = respond(build(root, {file: page + after, 'src/app.ts': b'', 'src/fake.ts': b''}))
+                self.assertEqual(labels(result, file) - {('file', file)}, {('heading', 'Top'), ('heading', 'After')})
+                self.assertEqual({t for s, kind, t in links(result) if s == file and kind == 'links_to'}, {'src/app.ts'})
+
+    def test_shell_file_with_lost_structure_is_unknown(self):
+        # Reading stops inside a quote or heredoc that never ends, so the rest was not covered.
+        for name, body in {'quote': b"echo 'open\n", 'heredoc': b'cat <<EOF\ntext\n'}.items():
+            with self.subTest(name), scratch() as root:
+                result = respond(build(root, {'run.sh': body + b'later() {\n  :\n}\n'}))
+                self.assertEqual(result['coverage'], {'run.sh': 'unknown'})
+                self.assertEqual(labels(result, 'run.sh'), {('file', 'run.sh')})
+
     def test_manifest_dependency_names_only(self):
         r = self.result
         self.assertEqual(labels(r, 'package.json') - {('file', 'package.json')},

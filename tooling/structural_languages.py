@@ -835,17 +835,22 @@ def shell_structure(file, content, records):
         here = HEREDOC.search(code)
         if here:
             heredoc = (here.group(3), bool(here.group(1)))
+    if quote is not None or heredoc is not None:
+        raise SyntaxError('unterminated quote or heredoc')
 
 
 # Markdown --------------------------------------------------------------------------
 
-FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})')
+# A backtick opener has no later backtick (that is one-line code); a closer has no trailing text.
+FENCE = re.compile(r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})')
+FENCE_END = re.compile(r'^ {0,3}(`{3,}|~{3,})[ \t]*$')
 ATX = re.compile(r'^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$')
 SETEXT = re.compile(r'^ {0,3}(=+|-+)[ \t]*$')
 DEFINITION = re.compile(r'^ {0,3}\[([^\]\n]+)\]:[ \t]*<?([^\s<>]+)>?')
 INLINE = re.compile(r'(?<!!)\[[^\]\n]*\]\([ \t]*<?([^\s()<>]+)>?'
                     r'(?:[ \t]+(?:"[^"\n]*"|\'[^\'\n]*\'|\([^()\n]*\)))?[ \t]*\)')
 CODE_SPAN = re.compile(r'(`+).*?\1')
+CODE_OR_COMMENT = re.compile(CODE_SPAN.pattern + r'|<!--(?:.*?-->)?')
 LINK_TEXT = re.compile(r'!?\[([^\]\n]*)\]\([^)\n]*\)')
 BLOCK_START = re.compile(r' {0,3}(?:[-*+>|]|\d+[.)])(?:\s|$)')
 SCHEME = re.compile(r'^[A-Za-z][A-Za-z0-9+.-]*:')
@@ -857,6 +862,20 @@ def front_matter(lines):
             if line.strip() in ('---', '...'):
                 return number
     return 0
+
+
+def strip_comments(line):
+    """Return (line without HTML comments, whether one is still open); code spans are kept."""
+    kept, position = [], 0
+    for match in CODE_OR_COMMENT.finditer(line):
+        if match.group(1):
+            continue
+        kept.append(line[position:match.start()])
+        if not match.group().endswith('-->'):
+            return ''.join(kept), True
+        kept.append(' ')
+        position = match.end()
+    return ''.join(kept) + line[position:], False
 
 
 def markdown_structure(file, content, records):
@@ -883,26 +902,21 @@ def markdown_structure(file, content, records):
     for number, line in enumerate(lines, 1):
         if number <= skip:
             continue
-        if not comment:
-            marker = FENCE.match(line)
-            if marker:
-                token = marker.group(1)
-                if fence is None:
-                    fence = token
-                elif token[0] == fence[0] and len(token) >= len(fence):
-                    fence = None
-                paragraph, boundary = None, True
-                continue
         if fence is not None:
+            marker = FENCE_END.match(line)
+            if marker and marker.group(1).startswith(fence):
+                fence = None
+            continue
+        marker = None if comment else FENCE.match(line)
+        if marker:
+            fence, paragraph, boundary = marker.group(1), None, True
             continue
         if comment:
             end = line.find('-->')
             if end < 0:
                 continue
             comment, line = False, line[end + 3:]
-        line = re.sub(r'<!--.*?-->', ' ', line)
-        if '<!--' in line:
-            comment, line = True, line[:line.index('<!--')]
+        line, comment = strip_comments(line)
         if not line.strip():
             paragraph, boundary = None, True
             continue
