@@ -100,15 +100,15 @@ def record(target, run_id, corpus, source_fingerprint, classification, *, status
 
 
 def classify(target, current_fp: str, corpus: str = None) -> str:
-    """Compare current fingerprint with the newest recorded entry."""
+    """Compare current fingerprint with the newest entry recorded as valid."""
     if not ledger_path(target).exists():
         return "unknown"
     conn = connect(target, read_only=True)
     try:
-        q = "SELECT source_fingerprint FROM freshness"
+        q = "SELECT source_fingerprint FROM freshness WHERE classification = 'valid'"
         args = []
         if corpus is not None:
-            q += " WHERE corpus = ?"
+            q += " AND corpus = ?"
             args.append(corpus)
         q += " ORDER BY checked_utc DESC, rowid DESC LIMIT 1"
         row = conn.execute(q, args).fetchone()

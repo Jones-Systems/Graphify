@@ -89,12 +89,13 @@ def main():
         hit = next((tk for tk in forbidden_tokens if tk in low), None)
         if hit: fatals.append(f"forbidden-in-source-file:{hit}:{sf[:80]}")
 
-    # freshness fingerprint (ENG-C11): inventory + policy bytes + pin identity
-    h = hashlib.sha256()
+    # freshness fingerprint (ENG-C11): inventory + policy bytes + pin identity,
+    # hashing the staged files the graph was built from: the live source may have moved on
+    h, classification = hashlib.sha256(), "valid"
     for e in sorted(pf["included"], key=lambda x: x["logical"]):
-        h.update(e["logical"].encode()); h.update(str(e["size"]).encode())
-        try: h.update(hashlib.sha256(open(e["resolved"], "rb").read()).hexdigest().encode())
-        except Exception: pass  # unreadable post-preflight ⇒ unknown below
+        h.update(e["logical"].encode("utf-8", "surrogateescape")); h.update(str(e["size"]).encode())
+        try: h.update(sha256_file(os.path.join(root, e["logical"])).encode())
+        except OSError: classification = "unknown"
     pol = pf.get("policy")
     if pol and os.path.exists(pol):
         h.update(open(pol, "rb").read())
@@ -107,8 +108,9 @@ def main():
 
     wcounts = {"external_bare_import": len(unresolved_ext),
                "conservative_internal_looking": len(unresolved_int)}
+    unblocked = "PASS_WITH_WARNINGS" if (unresolved_ext or unresolved_int) else "PASS"
     if baseline is None:
-        status = "PASS_WITH_WARNINGS" if (unresolved_ext or unresolved_int) else "PASS"
+        status = unblocked
     else:
         blocked = False
         new_classes = set(wcounts) - set(baseline.get("classes", {}))
@@ -117,7 +119,7 @@ def main():
             b = baseline.get("classes", {}).get(k)
             if b is not None and v > b * 1.10:
                 fatals.append(f"ceiling-exceeded:{k}:{v}>{b}"); blocked = True
-        status = "BLOCKED" if blocked or fatals else "PASS_WITH_WARNINGS"
+        status = "BLOCKED" if blocked or fatals else unblocked
     if fatals: status = "BLOCKED"
 
     os.makedirs(out_dir, exist_ok=True)
@@ -132,19 +134,22 @@ def main():
                      "samples_sanitized": True},
         "checked_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    json.dump(validation, open(os.path.join(out_dir, "validation.json"), "w"), indent=1)
+    with open(os.path.join(out_dir, "validation.json"), "w") as fh:
+        json.dump(validation, fh, indent=1)
 
     freshness = {
         "schema": "graphify-v3-freshness/v1",
         "source_fingerprint": fingerprint,
-        "classification": "valid",  # recomputation succeeded by construction here
+        "classification": classification,
         "note": "stale/unknown assigned by compare against recorded current-run fingerprint",
         "checked_utc": validation["checked_utc"],
     }
-    json.dump(freshness, open(os.path.join(out_dir, "freshness.json"), "w"), indent=1)
+    with open(os.path.join(out_dir, "freshness.json"), "w") as fh:
+        json.dump(freshness, fh, indent=1)
 
     if baseline is None and status in ("PASS", "PASS_WITH_WARNINGS"):
-        json.dump({"classes": wcounts}, open(prev_base, "w"), indent=1)
+        with open(prev_base, "w") as fh:
+            json.dump({"classes": wcounts}, fh, indent=1)
 
     print(f"[validate] {status}: nodes={len(nodes)} edges={len(links)} "
           f"fatals={len(fatals)} warn={wcounts} fp={fingerprint[:12]}…")

@@ -31,18 +31,27 @@ def main():
             errors += 1
             print(f"[offline] error {p.relative_to(staging_root)}: {e}", file=sys.stderr)
             continue
+        if res.get("error"):  # the pinned library returns most failures instead of raising them
+            errors += 1
+            print(f"[offline] error {p.relative_to(staging_root)}: {res['error']}", file=sys.stderr)
         if res.get("nodes"):
             extractions.append(res)
-        else:
+        elif not res.get("error"):
             empty += 1
         if (i + 1) % 200 == 0:
             print(f"[offline] {i+1}/{len(files)} scanned, {len(extractions)} productive")
 
+    os.makedirs(os.path.dirname(out_json), exist_ok=True)
+    with open(os.path.join(os.path.dirname(out_json), "extraction.json"), "w") as fh:
+        json.dump({"files": len(files), "productive": len(extractions), "empty": empty, "errors": errors}, fh)
+    if errors and not extractions:
+        sys.exit(f"[offline] no file could be extracted (files={len(files)}, empty={empty}, errors={errors})")
+
     G = gb.build(extractions, root=str(staging_root))
     from networkx.readwrite import json_graph
     data = json_graph.node_link_data(G, edges="links")
-    os.makedirs(os.path.dirname(out_json), exist_ok=True)
-    json.dump(data, open(out_json, "w"))
+    with open(out_json, "w") as fh:
+        json.dump(data, fh)
     print(f"[offline] wrote {out_json}: {len(data.get('nodes', []))} nodes, "
           f"{len(data.get('links', []))} links (files={len(files)}, empty={empty}, errors={errors})")
 

@@ -14,7 +14,7 @@ canonical source file.
 
 ## Registry
 
-Each corpus lives at `$HOME/.agent-references/graphify/<corpus>/current/graph.json`
+Each corpus lives at `$HOME/.agent-references/graphify/<corpus>/current/graphify-out/graph.json`
 where `<corpus>` matches `tools/graphify/corpora.manifest` in the Codex-V3
 worktree (codex-system, apm, grok-bot, caam, codex-system-v2, codex-v3,
 universal-agents, ssh-bridge, alpha, alpha-triage, business-lessons,
@@ -29,7 +29,7 @@ as authoritative silence.
 
 ```bash
 ENV="$HOME/.agent-references/graphify/tool/env"
-GRAPH="$HOME/.agent-references/graphify/<corpus>/current/graph.json"
+GRAPH="$HOME/.agent-references/graphify/<corpus>/current/graphify-out/graph.json"
 
 "$ENV/bin/python" - <<PY
 import json
@@ -50,12 +50,14 @@ never pass `--out`; never run extract/update from ordinary navigation.
 
 1. Pick exactly ONE corpus per question by repo subject; do not merge answers
    across corpora silently (PRD-C2 isolation).
-2. Check freshness: compare question time against the run dir's
-   `freshness.json`. `stale`/`unknown` ⇒ disclose and fall back to source.
+2. Check freshness: compare question time against `checked_utc` in the run dir's
+   `freshness.json`. Its `valid` label describes the build, not today's source:
+   disclose the build time; `unknown` ⇒ disclose and fall back to source.
 3. Graph hits give node ids + `source_file` pointers — open those files before
    making any source-sensitive claim (ENG-C11/C15).
 4. Navigation NEVER triggers refresh, network, credentials, extraction, or any
    mutation. If data seems outdated, report it; rebuilding is an explicit
-   operator action via `tools/graphify/build-graph.sh`.
-5. This skill is toggleable: if disabled, `current` will be absent — route to
-   normal repository search without comment beyond noting unavailability.
+   operator action via `tooling/build-graph.sh` in the Graphify repository.
+5. This skill is toggleable: disabling it moves only the skill and leaves
+   `current` in place. If disabled, route to normal repository search without
+   comment beyond noting unavailability.

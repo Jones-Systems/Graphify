@@ -4,8 +4,10 @@
 Policy file format (one rule per line, order matters, last match wins):
   exclude <glob>     # relative to root, fnmatch semantics ('*' crosses '/')
   include <glob>
-Lines starting '#' are comments. Default posture is include unless an exclude
-matches; the global deny list is always applied first and cannot be re-included.
+Lines starting '#' are comments; any other line stops the preflight. Default
+posture is include unless an exclude matches; the global deny list is always
+applied first and cannot be re-included. A directory that any exclude matches is
+pruned whole, so a later include cannot re-admit a file below it.
 
 GF_TRACKED_ONLY=1 restricts the inventory to git-tracked files when the corpus
 root lives inside a git repository (D6: corpus basis = tracked tree).
@@ -36,14 +38,16 @@ FORBIDDEN_MARKERS = [
 
 def load_policy(path):
     rules = []
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for ln in fh:
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        for number, ln in enumerate(fh, 1):
             ln = ln.strip()
             if not ln or ln.startswith("#"):
                 continue
-            verb, _, pat = ln.partition(" ")
-            if verb in ("include", "exclude"):
-                rules.append((verb, pat))
+            verb, *pat = ln.split(None, 1)
+            pat = "".join(pat).rstrip("/")  # inventory paths never end in a slash
+            if verb not in ("include", "exclude") or not pat:
+                raise ValueError(f"policy line {number}: want 'exclude <glob>' or 'include <glob>', got {ln!r}")
+            rules.append((verb, pat))
     return rules
 
 
@@ -66,13 +70,23 @@ def main():
     rules = load_policy(policy_path)
     exclude_pats = [pat for verb, pat in rules if verb == "exclude"]
     tracked = tracked_filter(root)
-    inv, excluded, canary_hits, symlinks_out = [], [], [], []
+    inv, excluded, canary_hits, symlinks_out, unreadable = [], [], [], [], []
     n_files = 0
 
     def policy_excludes(rel):
         return next((pat for pat in exclude_pats if fnmatch.fnmatch(rel, pat)), None)
 
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+    def untracked(rel):  # tracked paths below rel count: a link or a lost mode must not hide them
+        return tracked is not None and rel not in tracked and not any(t.startswith(rel + "/") for t in tracked)
+
+    def walk_error(error):
+        rel = os.path.relpath(error.filename, root)
+        if rel != "." and untracked(rel):
+            excluded.append({"path": rel + "/", "rule": "untracked(GF_TRACKED_ONLY)", "kind": "dir"})
+        else:
+            unreadable.append(rel)
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, onerror=walk_error, followlinks=False):
         rel_dir = os.path.relpath(dirpath, root)
 
         # Directory pruning: global deny first (unconditional), then policy.
@@ -93,9 +107,12 @@ def main():
                 continue
             if os.path.islink(full_d):
                 tgt = os.path.realpath(full_d)
-                if not tgt.startswith(root + os.sep):
-                    symlinks_out.append({"path": rel, "resolved": tgt, "kind": "symlink-dir"})
-                    excluded.append({"path": rel + "/", "rule": "outside-root-symlink-dir", "kind": "dir"})
+                if tgt != root and not tgt.startswith(root + os.sep):
+                    rule = "untracked(GF_TRACKED_ONLY)"
+                    if not untracked(rel):
+                        symlinks_out.append({"path": rel, "resolved": tgt, "kind": "symlink-dir"})
+                        rule = "outside-root-symlink-dir"
+                    excluded.append({"path": rel + "/", "rule": rule, "kind": "dir"})
                     dirnames.remove(d)
 
         dirnames[:] = sorted(dirnames)
@@ -109,7 +126,7 @@ def main():
                 if pol_hit is not None:
                     excluded.append({**rec, "rule": f"policy-exclude:{pol_hit}"})
                     continue
-                if not tgt.startswith(root + os.sep):
+                if tgt != root and not tgt.startswith(root + os.sep) and not untracked(rel):
                     rec["outside_root"] = True
                     symlinks_out.append(rec)
                 excluded.append({**rec, "rule": "symlink-not-followed"})
@@ -152,12 +169,14 @@ def main():
         "included": inv, "excluded_samples": excluded[:500],
         "forbidden_canary_hits": canary_hits,
         "symlinks_outside_root": symlinks_out,
+        "unreadable_directories": unreadable,
     }
-    json.dump(result, open(out_path, "w"), indent=1)
-    status = "PASS" if not canary_hits and not symlinks_out else "FAIL"
+    with open(out_path, "w") as fh:
+        json.dump(result, fh, indent=1)
+    status = "PASS" if not canary_hits and not symlinks_out and not unreadable else "FAIL"
     print(f"[preflight] {status}: included={n_files} excluded={len(excluded)} "
           f"tracked_only={tracked is not None} canary_hits={len(canary_hits)} "
-          f"outside_symlinks={len(symlinks_out)}")
+          f"outside_symlinks={len(symlinks_out)} unreadable_directories={len(unreadable)}")
     sys.exit(0 if status == "PASS" else 45)
 
 

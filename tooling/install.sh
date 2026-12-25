@@ -41,7 +41,7 @@ verify "$WHEEL" "$WHEEL_SHA256" "wheel"
 if [ -f "$SDIST" ]; then verify "$SDIST" "$SDIST_SHA256" "sdist"; fi
 
 # Persistent venv (Debian lacks ensurepip → bootstrap pip inside target venv directly)
-if [ ! -x "$ENV_DIR/bin/python" ]; then
+if [ ! -x "$ENV_DIR/bin/pip" ]; then
   python3 -m venv --without-pip "$ENV_DIR"
   fetch https://bootstrap.pypa.io/get-pip.py "$TOOL_DIR/get-pip.py"
   "$ENV_DIR/bin/python" "$TOOL_DIR/get-pip.py" -q
@@ -51,6 +51,9 @@ fi
 "$ENV_DIR/bin/pip" install --no-input -q "$WHEEL"
 "$ENV_DIR/bin/pip" freeze > "$TOOL_DIR/resolver-lock.txt"
 "$ENV_DIR/bin/pip" show graphifyy | sed -n '1,3p' > "$TOOL_DIR/installed-version.txt"
+
+# Smoke: entrypoint works from absolute path (ENG-C5)
+"$ENV_DIR/bin/graphify" --help >/dev/null
 
 cat > "$TOOL_DIR/PIN.json" <<EOF
 {
@@ -66,7 +69,5 @@ cat > "$TOOL_DIR/PIN.json" <<EOF
 }
 EOF
 
-# Smoke: entrypoint works from absolute path (ENG-C5)
-"$ENV_DIR/bin/graphify" --help >/dev/null
 echo "[install] OK: $(readlink -f "$ENV_DIR")"
 echo "[install] MemAvailable at end: $(mem_avail_mib) MiB"

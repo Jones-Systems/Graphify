@@ -19,9 +19,16 @@ prove that a host-wide memory floor is continuously preserved after launch.
 | `deploy/kg-refresh.timer`    | `/etc/systemd/system/kg-refresh.timer`    | 0644 |
 | `deploy/gate-memavailable`   | `/usr/local/sbin/gate-memavailable`       | 0755 |
 
-The refresh payload is expected at `$GRAPHIFY_ROOT/tooling/build-all.sh`
-(default `GRAPHIFY_ROOT=/opt/graphify`; adjust `Environment=` or
-`ExecStart=` in `kg-refresh.service` if the checkout lives elsewhere).
+The refresh payload is expected at `/opt/graphify/tooling/build-all.sh`. If the
+checkout lives elsewhere, change `ExecStart=` in `kg-refresh.service`; nothing
+reads its `GRAPHIFY_ROOT`, so changing `Environment=` does not move the payload.
+
+The operator must also supply the account. The unit sets no `User=`, so systemd
+leaves `HOME` unset and `build-all.sh` stops with `HOME: unbound variable`.
+Before enabling the timer, add a drop-in that sets `User=` to the account that
+owns the runtime root and the source checkouts. Setting `GF_ROOT` instead gets
+past that error, but the wave then runs as root, Git refuses checkouts owned by
+another account, and preflight falls back to untracked selection.
 
 ## Install
 
@@ -33,12 +40,13 @@ sudo systemctl enable --now kg-refresh.timer
 systemctl list-timers kg-refresh.timer
 ```
 
-Ad-hoc manual refresh inside the identical budget (never bypass the slice):
+Ad-hoc manual refresh inside the identical budget (never bypass the slice;
+`--scope` rejects these scheduling properties):
 
 ```bash
-sudo systemd-run --scope --slice=batch-refresh.slice \
+sudo systemd-run --wait --pipe --slice=batch-refresh.slice -p User=<account> \
   -p Nice=19 -p CPUSchedulingPolicy=idle -p IOSchedulingClass=idle \
-  "$GRAPHIFY_ROOT/tooling/build-all.sh"
+  /opt/graphify/tooling/build-all.sh
 ```
 
 ## Escalation ladder - what each layer buys

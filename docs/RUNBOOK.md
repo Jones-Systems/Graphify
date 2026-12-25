@@ -23,7 +23,8 @@ installers (`graphify install --platform ...`).
 This is not a completely pre-locked installation: bootstrap paths download
 `get-pip.py`, dependency resolution is not hash-locked in advance, and
 `resolver-lock.txt` records the resulting environment after installation.
-The final CLI help invocation is a smoke check, not runtime acceptance.
+The CLI help invocation is a smoke check, not runtime acceptance; `PIN.json`
+is written only after it succeeds.
 
 The installer checks `MemAvailable` at entry: below 3072 MiB stops the
 operation and below 4096 MiB emits a warning. Its final memory reading is a
@@ -138,12 +139,20 @@ names as an access grant.
 
 Review the exact corpus root, policy, and intended inventory before building.
 Preflight applies global denies first, then corpus rules, but remaining files
-default to inclusion. The build runner can create a comment-only policy when
-the runtime policy is missing, so policy presence alone is insufficient.
+default to inclusion. Every policy line must be a comment, `exclude <glob>` or
+`include <glob>`; any other line stops preflight. A directory matched by an
+exclude is pruned whole, so a later include cannot re-admit a file below it.
+The build runner can create a comment-only policy when the default runtime
+policy is missing, so policy presence alone is insufficient. A policy file
+named on the command line must exist.
 
 `GF_TRACKED_ONLY=1` requests Git-tracked selection. If Git enumeration fails,
 preflight falls back to ordinary filesystem selection. Check the emitted
 `tracked_only` value and admitted paths before accepting the run.
+
+An unreadable directory or a symlink leading outside the root fails preflight.
+Exclude it by policy if it is not wanted; with tracked-only selection it is
+skipped when Git tracks nothing at or below that path.
 
 Canary scanning examines selected markers in a bounded prefix of files no
 larger than 1 MiB. A passing scan does not establish absence of secrets.
@@ -152,13 +161,15 @@ Inspect only the inventory and evidence allowed by the operation's read scope.
 ## Build a corpus or sequential wave
 
 ```bash
-tooling/build-graph.sh <corpus> <root> [chunk]
+tooling/build-graph.sh <corpus> <root> <chunk|''> [policy-file]
 tooling/build-all.sh [manifest]
 FORCE=1 tooling/build-all.sh [manifest]
 ```
 
 The wave runner uses each manifest row's tracked-only setting; an outer
-`GF_TRACKED_ONLY` value does not override it. Review the manifest targets
+`GF_TRACKED_ONLY` value does not override it. The setting must be `0` or `1`:
+any other value fails that row, and a manifest without rows fails the wave.
+Review the manifest targets
 before authorizing a wave. It skips corpora with an existing `current`
 pointer unless `FORCE=1`; that skip does not prove freshness.
 
@@ -179,6 +190,7 @@ A completed build records the following under `<corpus>/runs/<id>/`:
 
 - `preflight.json`
 - `graphify-out/graph.json`
+- `graphify-out/extraction.json`
 - `validation.json`
 - `freshness.json`
 - `build-meta.json`
@@ -191,10 +203,14 @@ Treat run directories as retained snapshots. Immutability is not mechanically
 enforced, and promotion later writes `promotion.json` into the run. Preserve
 the exact evidence needed to identify and verify each run.
 
+`extraction.json` counts the files that were scanned, productive, empty and
+failed. A build stops when files failed and none was productive; otherwise it
+continues without the failed files, so review `errors` before accepting a run.
+
 Validation checks graph structure, admitted sources, and other recorded
 conditions. The current validator emits a freshness classification without
 performing a comparison against later source state. Its `valid` value alone
-does not prove currentness.
+does not prove currentness; `unknown` means a staged file could not be read.
 
 ## Promote after independent verification
 
@@ -211,7 +227,8 @@ The attribution string is the fourth argument. Do not insert an extra
 argument before `--verified-by`.
 
 The script requires a nonempty fourth argument and rejects validation status
-`BLOCKED`. It does not verify the flag spelling, verifier independence,
+`BLOCKED`, a run outside `<corpus>/runs/`, and a `current` that is not a
+symlink. It does not verify the flag spelling, verifier independence,
 evidence contents, or freshness. Those remain requirements of the authorized
 promotion operation.
 
@@ -237,15 +254,21 @@ hooks; the toggle script can execute those hooks. Disabling also mutates
 runtime state and must remain within the authorized operation.
 
 `disable` preserves and checks a bundle, moves the skill to its disabled
-sibling, and records `implementation-applied-verification-pending`.
+sibling, runs the wiring hooks, and records
+`implementation-applied-verification-pending`.
 After an external fresh-session check confirms the intended skill and
 call-path behavior is unavailable, `verify` records
 `temporarily-inactive-verified`.
 
-An approved `enable` preserves the disabled state, restores the skill, and
-records `restored-verification-pending`. After an external fresh-session
+An approved `enable` preserves the disabled state, restores the skill, runs the
+wiring hooks, and records `restored-verification-pending`. After an external fresh-session
 check confirms the intended discovery and behavior, `verify` records
 `active-verified`.
+
+If a wiring hook fails, the skill stays moved and the state stays `proposed`
+(`reactivation-proposed` for `enable`), which `verify` refuses. Repair the
+hook and repeat the same command: it runs every hook again, so hooks must
+tolerate repetition. Neither state records the owner's approval.
 
 The `verify` command performs neither fresh-session check itself. Preserve
 the actual external evidence before recording either verified state.
