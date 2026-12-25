@@ -130,7 +130,7 @@ def file_path(value):
     return value
 
 
-def strict_json(raw):
+def strict_json(raw, max_items=MAX_ITEMS):
     def pairs(items):
         result = {}
         for key, value in items:
@@ -147,7 +147,7 @@ def strict_json(raw):
     while stack:
         item, depth = stack.pop()
         count += 1
-        require(count <= MAX_ITEMS and depth <= MAX_DEPTH, 'JSON resource limit exceeded')
+        require(count <= max_items and depth <= MAX_DEPTH, 'JSON resource limit exceeded')
         if isinstance(item, dict):
             stack.extend((v, depth + 1) for v in item.values())
         elif isinstance(item, list):
@@ -273,7 +273,10 @@ def validate_inputs(values, hashes):
     unbound = 0
     for record in records:
         if 'source_file' in record:
-            require(file_path(record['source_file']) in admitted, 'graph file not admitted')
+            path = record['source_file']
+            # An admitted path was already validated with the inventory.
+            require((isinstance(path, str) and path in admitted) or file_path(path) in admitted,
+                    'graph file not admitted')
         else:
             unbound += 1
     segments = validation.get('covered_segments_by_file')

@@ -47,9 +47,13 @@ python3 -B "$GRAPHIFY_READER" --catalog "$GRAPHIFY_CATALOG" --repo OWNER/NAME pa
 
 Use exact repository identities from `list`; search is lexical candidate
 discovery. Use `node --id EXACT_ID` for a specific record. Inspect `--help` for
-limits. Common flags precede the subcommand. A known approved catalog SHA-256
-can be bound with `--catalog-sha256`; a digest alone does not prove who approved
-the data. Reader operations do not write query history or contact a provider.
+limits. `list` obeys `--limit` (default 50) with empty repositories last; raise
+it when `truncation_reason` is `record_limit`. A repository whose `list` entries
+show a `slice` needs `--slice NAME`. `path` follows link direction only, so after
+`no_path` also try the reverse. Common flags precede the subcommand. A known
+approved catalog SHA-256 can be bound with `--catalog-sha256`; a digest alone
+does not prove who approved the data. Reader operations do not write query
+history or contact a provider.
 
 ## Interpretation
 
