@@ -50,15 +50,16 @@ def _ensure_model(cache_dir=None):
         from fastembed import TextEmbedding
         from fastembed.common.model_description import ModelSource, PoolingType
 
-        TextEmbedding.add_custom_model(
-            model=MODEL_NAME,
-            pooling=PoolingType.CLS,
-            normalization=True,
-            sources=ModelSource(hf=MODEL_NAME),
-            dim=DIM,
-            model_file="onnx/model.onnx",
-        )
         mem_guard("model-load")
+        if all(m["model"] != MODEL_NAME for m in TextEmbedding.list_supported_models()):
+            TextEmbedding.add_custom_model(
+                model=MODEL_NAME,
+                pooling=PoolingType.CLS,
+                normalization=True,
+                sources=ModelSource(hf=MODEL_NAME),
+                dim=DIM,
+                model_file="onnx/model.onnx",
+            )
         _model = TextEmbedding(model_name=MODEL_NAME, cache_dir=str(cache_dir) if cache_dir else None)
     return _model
 
