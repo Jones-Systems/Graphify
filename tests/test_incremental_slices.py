@@ -6,6 +6,7 @@ writes its measurements to GRAPHIFY_SLICE_SCALE_REPORT when set."""
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import unittest
@@ -503,6 +504,130 @@ class SourceBindingTests(unittest.TestCase):
                 emitted = json.loads((attempt / 'adapter-response.json').read_bytes())
                 self.assertNotEqual(emitted['graph']['source'].get('slice'), 'a')
                 self.assertFalse((Path(result['destination']) / 'slices' / 'a' / 'candidate').exists())
+
+
+class RetainedTransactionTests(unittest.TestCase):
+    """The retained-transaction check over sliced output."""
+
+    def test_foreign_file_or_directory_is_unknown_and_preserved(self):
+        with fixture() as fx:
+            commit = fx.commit(FILES)
+            original = refresh.run_adapter
+            # Slice a is complete, with its own candidate, when slice b runs the adapter.
+            for place, create in (('slices/a/foreign', Path.touch),
+                                  ('slices/b/attempts/1/inputs/b/foreign', Path.mkdir)):
+                with self.subTest(place=place):
+                    manifest = fx.manifest_v2(commit)
+                    destination = Path(manifest['destination'])
+
+                    def foreign(*args):
+                        response = original(*args)
+                        if (destination / 'slices' / 'b').exists():
+                            create(destination / place)
+                        return response
+
+                    with patch.object(refresh, 'run_adapter', foreign):
+                        result = fx.run(manifest)
+                    self.assertEqual(result['status'], 'unknown', result)
+                    self.assertIn('unexpected transaction entries', result['reason'])
+                    self.assertTrue((destination / place).exists())
+
+    def test_check_scans_tracked_files_once_not_once_per_directory(self):
+        class Counted(list):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        with base.scratch() as root, packer.directory_fd(root) as parent:
+            owned = packer.OwnedOutput(parent, 'out')
+            try:
+                top = owned.create()
+                for i in range(20):
+                    refresh.file_write(owned, owned.mkdir(top, f'd{i}'), 'f', b'x')
+                owned.files = Counted(owned.files)
+                inc.verify_sliced_retained(owned, set())
+                self.assertEqual(owned.files.scans, 1)
+            finally:
+                owned.close()
+
+    def test_more_directories_than_the_soft_open_file_limit_still_build(self):
+        with fixture() as fx:
+            commit = index_files(fx, [f'a/p{i:03d}/m.py' for i in range(150)])
+            path, sha = fx.save(fx.manifest_v2(commit))
+            hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+            done = subprocess.run([str(base.PYTHON), '-B', str(base.DRIVER), '--manifest', str(path),
+                                   '--manifest-sha256', sha], capture_output=True, timeout=120,
+                                  env={'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LC_ALL': 'C.UTF-8'},
+                                  preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (128, hard)))
+            result = packer.strict_json(done.stdout)
+            self.assertEqual((done.returncode, result['status']), (0, 'completed'), result)
+
+
+class ReceiptTests(unittest.TestCase):
+    """Failures name their slice, counters match adapter launches, late cancellation keeps the result."""
+
+    def test_failed_slice_is_named_for_failures_only(self):
+        with fixture() as fx:
+            commit = fx.commit(FILES)
+            for status, error in (('failed', ValueError('synthetic pack refusal')),
+                                  ('unknown', packer.UnknownOutputError('synthetic unknown output')),
+                                  ('deferred', KeyboardInterrupt())):
+                with self.subTest(status=status):
+                    with patch.object(packer, 'pack', side_effect=error):
+                        result = fx.build(commit)
+                    self.assertEqual(result['status'], status, result)
+                    self.assertEqual((result.get('failed_slice') or {}).get('name'),
+                                     'a' if status == 'failed' else None)
+                    self.assertEqual((result['attempts'], result['resources']['adapter_runs']), (1, 1))
+
+    def test_staging_failure_counts_no_adapter_run(self):
+        with fixture() as fx:
+            commit = fx.commit(FILES)
+            with patch.object(inc, 'stage_files', side_effect=OSError('synthetic full disk')):
+                result = fx.build(commit)
+            self.assertEqual(result['status'], 'failed', result)
+            self.assertEqual((result['attempts'], result['resources']['adapter_runs']), (1, 0))
+
+    def test_cancellation_while_measuring_a_completed_build_keeps_its_receipt(self):
+        with fixture() as fx:
+            commit = fx.commit(FILES)
+            with patch.object(inc, 'logical_bytes', side_effect=KeyboardInterrupt):
+                result = fx.build(commit)
+            self.assertEqual(result['status'], 'completed', result)
+            self.assertEqual(sorted(entries(result)), ['a', 'b', 'c', 'd', 'e', 'rest'])
+            self.assertIsNone(result['resources']['build_bytes'])
+
+    def test_inventory_rows_show_slices_held_on_request_bytes(self):
+        with fixture() as fx:
+            commit = fx.commit(FILES)
+            with patch.object(inc, 'MAX_REQUEST_V2', 512):
+                result = fx.build(commit, mode='inventory_only')
+            self.assertEqual(result['status'], 'inventory', result)
+            held = {h['slice'] for h in result['hold']['holds']}
+            self.assertEqual(held, {'a', 'b', 'c', 'd', 'e', 'rest'})
+            self.assertEqual({s['name'] for s in result['slices'] if s['status'] == 'slice_over_limit'}, held)
+
+    def test_only_a_family_2_response_may_exceed_the_shared_json_item_limit(self):
+        sha = '1' * 64
+
+        def check(schema, family):
+            item = dict(schema=schema, family=family, path='a.ts', content_sha256=sha,
+                        outcome='structural', nodes=[0] * 1000)
+            raw = packer.encoded(dict(schema=inc.RESPONSE_SCHEMA, request_sha256=sha, graph={}, validation={},
+                                      coverage={'a.ts': 'structural'}, fragments={'a.ts': item}))
+            return inc.validate_response(raw, sha, {'a.ts': sha}, ['a.ts'], schema, family)
+
+        self.assertGreater(inc.MAX_RESPONSE_ITEMS_V2, packer.MAX_ITEMS)
+        with patch.object(packer, 'MAX_ITEMS', 1000):
+            response = check(inc.FRAGMENT_SCHEMA_V2, inc.FAMILY_V2)
+            self.assertEqual(len(response['fragments']['a.ts']['nodes']), 1000)
+            with self.assertRaisesRegex(ValueError, 'JSON resource limit exceeded'):
+                check(inc.FRAGMENT_SCHEMA, inc.FAMILY)
+            with patch.object(inc, 'MAX_RESPONSE_ITEMS_V2', 1000), \
+                    self.assertRaisesRegex(ValueError, 'JSON resource limit exceeded'):
+                check(inc.FRAGMENT_SCHEMA_V2, inc.FAMILY_V2)
 
 
 def index_files(fx, paths, raw=b'x = 1\n'):
