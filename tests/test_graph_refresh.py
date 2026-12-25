@@ -1,10 +1,12 @@
 """Synthetic-only refresh transitions; fixtures own all scratch and subprocesses."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import copy
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
+import resource
 import signal
 import subprocess
 import sys
@@ -308,6 +310,25 @@ class RefreshTests(unittest.TestCase):
                 if field == 'dirty':
                     (Path(task['root']) / 'untracked').unlink()
 
+    def test_reasons_name_the_cause_without_private_paths(self):
+        def filtered(root, task):
+            git(root / 'source', 'config', 'filter.fixture.clean', 'cat')
+        def absent(root, task):
+            task['root'] = str(root / 'absent')
+        def script(root, task):
+            task['extractor']['script']['sha256'] = '0' * 64
+        def existing(root, task):
+            (root / 'catalog.json').write_text('{}')
+            task['existing'] = select(root / 'catalog.json')
+        for change, cause in ((filtered, 'Git filter configuration'), (absent, 'No such file or directory'),
+                              (script, 'extractor evidence missing, changed, or invalid: adapter checksum or stability mismatch'),
+                              (existing, 'existing snapshot validation failed: unsupported or incomplete catalog')):
+            with self.subTest(cause), fixture() as (root, manifest):
+                change(root, manifest['tasks'][0])
+                reason = one(root, manifest)['reason']
+                self.assertIn(cause, reason)
+                self.assertNotIn(str(root), reason)
+
     def test_changed_samples_defer_before_extraction(self):
         with fixture() as (root, manifest):
             original = refresh.source_sample
@@ -542,6 +563,74 @@ class RefreshTests(unittest.TestCase):
                     if process.poll() is None:
                         process.kill()
                         process.wait()
+
+    def run_main(self, root, manifest):
+        raw = packer.encoded(manifest)
+        (root / 'manifest.json').write_bytes(raw)
+        out = io.TextIOWrapper(io.BytesIO())
+        with redirect_stdout(out):
+            code = refresh.main(['--manifest', str(root / 'manifest.json'),
+                                 '--manifest-sha256', reader.digest(raw)])
+            out.flush()
+        return code, json.loads(out.buffer.getvalue())
+
+    def test_repeated_signal_does_not_interrupt_cancellation(self):
+        class Result(dict):
+            def update(self, *args, **change):
+                if change.get('cancelled'):
+                    os.kill(os.getpid(), signal.SIGTERM)
+                super().update(*args, **change)
+        original = refresh.task_result
+        with fixture() as (root, manifest), \
+                patch.object(refresh, 'task_result', lambda task: Result(original(task))), \
+                patch.object(refresh, 'run_adapter', side_effect=lambda *a: os.kill(os.getpid(), signal.SIGTERM)):
+            code, result = self.run_main(root, manifest)
+            self.assertEqual((code, result['status']), (2, 'deferred'))
+            self.assertTrue(result['tasks'][0]['cancelled'], result)
+            self.assertTrue(result['tasks'][0]['retained'])
+
+    def test_signal_after_the_repeat_window_cancels_again(self):
+        clock, raised = [0.0], []
+        def signalled(*args):
+            for clock[0] in (100.0, 104.9, 105.0):
+                try:
+                    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+                    raised.append(False)
+                except KeyboardInterrupt:
+                    raised.append(True)
+            raise KeyboardInterrupt
+        with fixture() as (root, manifest), patch.object(refresh, 'refresh', signalled), \
+                patch.object(refresh.time, 'monotonic', lambda: clock[0]):
+            self.assertEqual(self.run_main(root, manifest)[0], 2)
+        self.assertEqual(raised, [True, False, True])
+
+    def test_cli_is_not_bound_by_a_low_soft_open_file_limit(self):
+        with fixture() as (root, manifest):
+            source, task = root / 'source', manifest['tasks'][0]
+            for number in range(64):
+                (source / f'd{number}').mkdir()
+                (source / f'd{number}/a.py').write_text('synthetic\n')
+            git(source, 'add', '.')
+            git(source, 'commit', '-qm', 'many directories')
+            task['source']['head'] = git(source, 'rev-parse', 'HEAD')
+            task['files'] = [dict(path=str(p.relative_to(source)), sha256=reader.digest(p.read_bytes()))
+                             for p in sorted(source.glob('d*/a.py'))]
+            raw = packer.encoded(manifest)
+            (root / 'manifest.json').write_bytes(raw)
+            command = [sys.executable, '-B', str(Path(refresh.__file__)), '--manifest',
+                       str(root / 'manifest.json'), '--manifest-sha256', reader.digest(raw)]
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            try:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+                result = subprocess.run(command, capture_output=True, timeout=30)
+            finally:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+            self.assertEqual(json.loads(result.stdout)['tasks'][0]['reason'],
+                             'new extraction and create-only candidate validated')
+
+    def test_open_file_limit_refusal_is_ignored(self):
+        with patch.object(refresh.resource, 'setrlimit', side_effect=ValueError('refused')):
+            self.assertIsNone(refresh.raise_open_file_limit())
 
     def test_fixture_cleans_on_success_failure_and_cancellation(self):
         for exception in (None, RuntimeError, KeyboardInterrupt):

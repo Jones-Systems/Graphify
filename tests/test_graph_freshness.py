@@ -265,6 +265,25 @@ class FreshnessTests(unittest.TestCase):
                 self.assertFalse(any('status' in call.args[0] for call in launch.call_args_list))
                 self.assertEqual(snapshot(root), before)
 
+    def test_index_larger_than_the_output_bound_is_scanned_as_a_stream(self):
+        with fixture() as (root, source, _, _, _):
+            (source / '160000 name').touch()
+            for number in range(60):
+                (source / ('%03d-' % number + 'x' * 100)).touch()
+            git(source, 'add', '.')
+            git(source, 'commit', '-qm', 'large index')
+            path, sha = write_store(root, git(source, 'rev-parse', 'HEAD'))
+            real = os.read
+            for size in (1, 7, 65536):
+                with self.subTest(size=size), patch.object(freshness, 'MAX_GIT_BYTES', 4096), \
+                        patch.object(freshness.os, 'read', lambda fd, count: real(fd, min(count, size))):
+                    self.assertEqual(self.observe(path, sha, source)['status'], 'qualified')
+            git(source, 'update-index', '--add', '--cacheinfo', '160000,' + 'a' * 40 + ',zz-module')
+            for size in (1, 7, 65536):
+                with self.subTest(size=size, module=True), \
+                        patch.object(freshness.os, 'read', lambda fd, count: real(fd, min(count, size))):
+                    self.assertIn('indexed submodules', self.observe(path, sha, source)['error']['message'])
+
     def test_untracked_nested_repository_does_not_execute_its_filter(self):
         with fixture() as (root, source, head, path, sha), \
                 fixture() as (nested_root, nested, _, _, _):
@@ -358,13 +377,13 @@ class FreshnessTests(unittest.TestCase):
         with fixture() as (_, source, head, path, sha):
             original = freshness._git
             calls = 0
-            def changing(root, *args):
+            def changing(root, *args, **kwargs):
                 nonlocal calls
                 if args[0] == 'rev-parse' and args[-1] == 'HEAD^{commit}':
                     calls += 1
                     if calls == 2:
                         return b'b' * 40 + b'\n'
-                return original(root, *args)
+                return original(root, *args, **kwargs)
             with patch.object(freshness, '_git', side_effect=changing):
                 result = self.observe(path, sha, source)
             self.assertEqual(result['comparison']['outcome'], 'unstable_source')
@@ -411,6 +430,13 @@ class FreshnessTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'error')
             with patch.dict(os.environ, {'GIT_DIR': str(root / 'missing'), 'GIT_WORK_TREE': str(root)}):
                 self.assertEqual(self.observe(path, sha, source)['status'], 'qualified')
+
+    def test_symlink_loop_as_source_is_an_error_result(self):
+        # Path.resolve reports a loop as RuntimeError before Python 3.13.
+        with fixture() as (root, _, _, path, sha):
+            (root / 'loop').symlink_to(root / 'loop')
+            result = self.observe(path, sha, root / 'loop')
+            self.assertEqual(result['error'], dict(type='ObservationError', message='source root unavailable'))
 
     def test_missing_provenance_and_coverage(self):
         with fixture() as (_, source, head, path, sha):

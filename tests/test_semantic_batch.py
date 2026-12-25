@@ -345,6 +345,22 @@ class VerifyTests(unittest.TestCase):
         self.assertRefused(self.verify(self.approval(approved_at='2026-10-21T13:30:00Z')),
                            'outside plan creation')
 
+    def test_plan_window_outside_the_plannable_range_refuses(self):
+        for created, expires, refused in (
+                ('2026-10-21T12:00:00Z', '2026-10-28T12:00:00Z', False),
+                ('2026-10-21T12:00:00Z', '2026-10-28T12:00:01Z', True),
+                ('2026-10-21T12:30:01Z', '2026-10-21T13:30:00Z', True),
+                ('2026-10-21T12:00:00Z', '9999-12-31T23:59:59Z', True)):
+            plan = dict(graph_pack.strict_json(Path(self.plan[0]).read_bytes()),
+                        created_at=created, expires_at=expires)
+            edited = write(self.root, 'edited.json', plan)
+            result = self.verify(self.approval(plan_sha256=edited[1]), plan=edited)
+            with self.subTest(expires):
+                if refused:
+                    self.assertRefused(result, 'plan validity window')
+                else:
+                    self.assertEqual(result['status'], 'verified', result['reasons'])
+
     def test_tampered_plan_is_refused_even_when_rehashed(self):
         plan = graph_pack.strict_json(Path(self.plan[0]).read_bytes())
         plan['totals']['estimated_total_tokens'] = 1
@@ -381,6 +397,20 @@ class CliTests(unittest.TestCase):
             code, result = self.run_main(plan_argv([current], root / 'plan.json'))
             self.assertEqual((code, result['status']), (1, 'failed'))
             self.assertFalse((root / 'p2.json').exists())
+
+    def test_nested_or_oversized_numbers_give_a_failed_result(self):
+        with workspace() as root:
+            nested = write(root, 'nested.json', b'[' * 100_000 + b']' * 100_000)
+            huge = state('Org/one', C2, V2)
+            huge['files'][0]['bytes'] = 10**30
+            huge = write(root, 'huge.json', huge)
+            card = write(root, 'rate.json', rate())
+            for current, kind in ((nested, 'RecursionError'), (huge, 'InvalidOperation')):
+                code, result = self.run_main(plan_argv([current], root / 'plan.json', card=card))
+                with self.subTest(kind):
+                    self.assertEqual((code, result['status']), (1, 'failed'))
+                    self.assertIn(kind, result['reasons'][0])
+            self.assertFalse((root / 'plan.json').exists())
 
 
 class StaticGuardTests(unittest.TestCase):

@@ -66,7 +66,8 @@ No network request, fetch, checkout, index refresh write, ledger update, pointer
 change, or rebuild is performed. Run with `-B` to prevent bytecode files. Git
 runs with optional locks and lazy fetching disabled; fsmonitor and untracked
 cache are disabled for these observations. Each Git command is limited to ten
-seconds and 1 MiB of output. Before status, a bounded names-only config read
+seconds and 1 MiB of output, except that the index listing is scanned as a stream
+and has only the time limit. Before status, a bounded names-only config read
 includes system, global/XDG, local, enabled worktree configuration and conditional
 includes. Any `filter.*` key makes source observation unavailable, including
 unused or empty definitions: status can execute clean/process filters while

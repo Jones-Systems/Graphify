@@ -305,7 +305,7 @@ def execute_task(task, limits, manifest_sha):
                 if before != after:
                     raise Deferred('source changed during capture')
             except (OSError, freshness.ObservationError) as exc:
-                raise Deferred('source observation or admitted file unavailable') from exc
+                raise Deferred('source observation or admitted file unavailable: ' + str(exc)) from exc
             if task['existing'] is not None:
                 old = task['existing']
                 observed = freshness.observe(old['path'], old['sha256'],
@@ -313,7 +313,8 @@ def execute_task(task, limits, manifest_sha):
                 result['existing'] = {k: observed[k] for k in
                                       ('status', 'snapshot_head', 'archive_sha256', 'graph_sha256', 'comparison')}
                 result['existing']['build_provenance'] = observed['validation']['build_provenance']
-                reader.require(observed['status'] != 'error', 'existing snapshot validation failed')
+                reader.require(observed['status'] != 'error', 'existing snapshot validation failed: '
+                               + observed.get('error', {}).get('message', ''))
                 if observed['source']['before'] != before or observed['source']['after'] != before:
                     raise Deferred('source changed during existing snapshot assessment')
                 if observed['comparison']['qualified']:
@@ -329,7 +330,7 @@ def execute_task(task, limits, manifest_sha):
                 executable, executable_sig = pin(stack, task['extractor']['executable'], 64 * 1024**2)
                 script, script_sig = pin(stack, task['extractor']['script'], limits['file_bytes'])
             except ERRORS as exc:
-                raise Deferred('extractor evidence missing, changed, or invalid') from exc
+                raise Deferred('extractor evidence missing, changed, or invalid: ' + str(exc)) from exc
             destination = Path(task['destination'])
             parent = stack.enter_context(packer.directory_fd(destination.parent))
             owned = packer.OwnedOutput(parent, destination.name)
@@ -476,13 +477,28 @@ def bounded_receipt(result):
     return raw
 
 
+def raise_open_file_limit():
+    """An owned transaction keeps a descriptor open for each staged directory."""
+    try:
+        hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (ValueError, OSError):
+        pass
+
+
 def main(argv=None):
+    raise_open_file_limit()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--manifest', required=True)
     p.add_argument('--manifest-sha256', required=True)
     args = p.parse_args(argv)
     old = {}
+    seen = []
     def cancel(signum, frame):
+        # A repeat within seconds must not interrupt cleanup; a later one still cancels.
+        if seen and time.monotonic() - seen[-1] < 5:
+            return
+        seen.append(time.monotonic())
         raise KeyboardInterrupt('cancelled')
     for sig in (signal.SIGTERM, signal.SIGINT):
         old[sig] = signal.signal(sig, cancel)

@@ -213,6 +213,38 @@ class CacheTests(unittest.TestCase):
                 self.assertEqual(cache.get(ms[0])[0], 'hit')
             self.assertEqual(snapshot(root), before)
 
+    def test_temporary_removed_during_scan_keeps_the_cache_enabled(self):
+        # A concurrent put unlinks its temporary between listing and stat.
+        with workspace() as root:
+            first, second = material(), material(path='pkg/b.py')
+            with fc.FragmentCache.open(str(root), 10**6) as cache:
+                self.assertEqual(cache.put(first, fragment(first)), 'stored')
+                size = cache.stats()['bytes_used']
+            shard, listed = entry_path(root, first).parent.name, os.listdir
+            def racing(fd):
+                names = listed(fd)
+                return names if shard in names else ['.gone.tmp', *names]
+            with patch.object(fc.os, 'listdir', racing):
+                cache = fc.FragmentCache.open(str(root), 10**6)
+            with cache:
+                self.assertEqual((cache.stats()['status'], cache.stats()['bytes_used']), ('ok', size))
+                self.assertEqual(cache.put(second, fragment(second)), 'stored')
+
+    def test_inherited_setgid_directories_are_accepted(self):
+        with workspace() as root:
+            m = material()
+            os.chmod(root, 0o2700)
+            with fc.FragmentCache.open(str(root), 10**6) as cache:
+                self.assertEqual(cache.put(m, fragment(m)), 'stored')
+            self.assertEqual(entry_path(root, m).parent.stat().st_mode & 0o7777, 0o2700)
+            with fc.FragmentCache.open(str(root), 10**6) as cache:
+                self.assertEqual((cache.stats()['status'], cache.get(m)[0]), ('ok', 'hit'))
+            for mode in (0o2750, 0o2701, 0o1700):
+                os.chmod(root, mode)
+                with self.subTest(oct(mode)), self.assertRaises(fc.CacheError):
+                    fc.FragmentCache.open(str(root), 10**6)
+            os.chmod(root, 0o700)
+
     def test_unsafe_root_rejected(self):
         with workspace() as scratch:
             real = scratch / 'real'

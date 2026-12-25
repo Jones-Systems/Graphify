@@ -624,6 +624,8 @@ def check(args, now):
         reasons.append('approved_at is outside plan creation and now')
     if approval_expires > expires:
         reasons.append('approval expires after the plan')
+    if not timedelta(hours=1) <= expires - created <= timedelta(hours=MAX_VALID_HOURS):
+        reasons.append('plan validity window is not 1..%d hours' % MAX_VALID_HOURS)
     if now >= expires:
         reasons.append('plan expired')
     if now >= approval_expires:
@@ -693,7 +695,7 @@ def main(argv=None):
         result = (plan if args.command == 'plan' else verify)(args)
     except Refused as exc:
         result = dict(status='refused', reasons=[str(exc)[:500]], authorizes='nothing')
-    except (StoreError, ValueError, OSError) as exc:
+    except (StoreError, ValueError, OSError, RecursionError, ArithmeticError) as exc:
         result = dict(status='failed', reasons=[(type(exc).__name__ + ': ' + str(exc))[:500]],
                       authorizes='nothing')
     sys.stdout.buffer.write(encoded(result))
