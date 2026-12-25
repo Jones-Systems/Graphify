@@ -29,8 +29,11 @@ class ObservationError(ValueError):
     pass
 
 
-def _git(root, *arguments):
-    """Bound local Git reads; never write the index or lazily fetch objects."""
+def _git(root, *arguments, forbidden=None):
+    """Bound local Git reads; never write the index or lazily fetch objects.
+
+    With forbidden, scan output of any size for that record prefix and keep none.
+    """
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0')
     command = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false',
@@ -40,7 +43,7 @@ def _git(root, *arguments):
         with subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             try:
-                data = bytearray()
+                data = bytearray() if forbidden is None else bytearray(b'\0')
                 deadline = time.monotonic() + GIT_TIMEOUT
                 with selectors.DefaultSelector() as poll:
                     poll.register(process.stdout, selectors.EVENT_READ)
@@ -52,6 +55,10 @@ def _git(root, *arguments):
                         if not block:
                             break
                         data.extend(block)
+                        if forbidden is not None:
+                            if forbidden in data:
+                                raise ObservationError('source observation unavailable: indexed submodules')
+                            del data[:-len(forbidden)]
                         if len(data) > MAX_GIT_BYTES:
                             raise ObservationError('Git observation output limit exceeded')
                 code = process.wait(timeout=max(0.001, deadline - time.monotonic()))
@@ -82,16 +89,14 @@ def _require_safe_status(root):
     # A submodule has independent configuration. Do not enter it or report a
     # clean parent while suppressing its dirty state. ls-files reads index entries
     # without content conversion; status also disables recursion defensively.
-    entries = _git(root, 'ls-files', '--stage', '-z')
-    if any(entry.startswith(b'160000 ') for entry in entries.split(b'\0')):
-        raise ObservationError('source observation unavailable: indexed submodules')
+    _git(root, 'ls-files', '--stage', '-z', forbidden=b'\x00160000 ')
 
 
 def _observe_source(source_root):
     """Reusable read-only sample; equal samples cannot exclude intervening edits."""
     try:
         root = Path(source_root).resolve(strict=True)
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: symlink loop before Python 3.13
         raise ObservationError('source root unavailable') from exc
     if not root.is_dir():
         raise ObservationError('source root is not a directory')

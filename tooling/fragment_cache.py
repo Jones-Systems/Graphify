@@ -109,7 +109,7 @@ def _matches(material, fragment):
 def _owned_directory(fd, label):
     value = os.fstat(fd)
     require(stat.S_ISDIR(value.st_mode) and value.st_uid == os.geteuid()
-            and stat.S_IMODE(value.st_mode) == 0o700,
+            and stat.S_IMODE(value.st_mode) & ~stat.S_ISGID == 0o700,
             f'{label} must be an owner-only 0700 directory')
 
 
@@ -207,7 +207,10 @@ class FragmentCache:
                     for name in os.listdir(shard_fd):
                         seen += 1
                         require(seen <= MAX_SCAN_ENTRIES, 'cache scan limit exceeded')
-                        value = os.stat(name, dir_fd=shard_fd, follow_symlinks=False)
+                        try:
+                            value = os.stat(name, dir_fd=shard_fd, follow_symlinks=False)
+                        except FileNotFoundError:
+                            continue  # a concurrent put removed its temporary name
                         if stat.S_ISREG(value.st_mode):
                             used += value.st_size
                 finally:

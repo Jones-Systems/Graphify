@@ -156,6 +156,16 @@ class PortableInstallTests(unittest.TestCase):
                 self.assertEqual(environment['GIT_NO_REPLACE_OBJECTS'], '1')
                 self.assertEqual(environment['GIT_OPTIONAL_LOCKS'], '0')
 
+    def test_git_without_the_lazy_fetch_option_is_named(self):
+        with fixture() as (root, source, revision, destination):
+            (root / 'bin').mkdir()
+            for code, reason in ((129, 'git_unsupported'), (128, 'git_read_failed')):
+                (root / 'bin/git').write_text(f'#!/bin/sh\nexit {code}\n')
+                (root / 'bin/git').chmod(0o700)
+                with self.subTest(code), patch.dict(os.environ, PATH=str(root / 'bin')), \
+                        self.assertRaisesRegex(installer.InstallError, reason):
+                    installer.prepare(source, revision, destination)
+
     def test_identity_and_expected_digest_rejected_before_writes(self):
         with fixture() as (_, source, revision, destination):
             _, _, sha = prepare(source, revision, destination)
@@ -296,6 +306,44 @@ class PortableInstallTests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(json.loads(out.getvalue())['status'], 'cancelled')
             self.assertEqual(list(destination.iterdir()), [])
+
+    def test_repeated_sigterm_still_cleans_stage(self):
+        with fixture() as (_, source, revision, destination):
+            _, _, sha = prepare(source, revision, destination)
+            write, mask, sent = installer.Stage.write, signal.pthread_sigmask, []
+            def cancel(stage, parent, name, raw):
+                write(stage, parent, name, raw)
+                sent.append('first')
+                os.kill(os.getpid(), signal.SIGTERM)
+            def repeat(how, signals):
+                # The second signal lands just before cleanup blocks signals.
+                if sent == ['first'] and how == signal.SIG_BLOCK:
+                    sent.append('second')
+                    os.kill(os.getpid(), signal.SIGTERM)
+                return mask(how, signals)
+            out = StringIO()
+            with patch.object(installer.Stage, 'write', cancel), \
+                    patch.object(installer.signal, 'pthread_sigmask', repeat), redirect_stdout(out):
+                code = installer.main(['install', '--source', str(source), '--revision', revision,
+                                       '--destination', str(destination), '--manifest-sha256', sha])
+            self.assertEqual(sent, ['first', 'second'])
+            self.assertEqual((code, json.loads(out.getvalue())['status']), (2, 'cancelled'))
+            self.assertEqual(list(destination.iterdir()), [])
+
+    def test_signal_after_the_repeat_window_cancels_again(self):
+        clock, raised = [0.0], []
+        def signalled(*args):
+            for clock[0] in (100.0, 104.9, 105.0):
+                try:
+                    signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+                    raised.append(False)
+                except KeyboardInterrupt:
+                    raised.append(True)
+            raise KeyboardInterrupt
+        with patch.object(installer, 'verify', signalled), redirect_stdout(StringIO()), \
+                patch.object(installer.time, 'monotonic', lambda: clock[0]):
+            self.assertEqual(installer.main(['verify', '--release', '/absent', '--manifest-sha256', 'a' * 64]), 2)
+        self.assertEqual(raised, [True, False, True])
 
     def test_cleanup_refuses_foreign_entries_and_reports_original_failure(self):
         with fixture() as (_, source, revision, destination):

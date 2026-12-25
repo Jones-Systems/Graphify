@@ -135,8 +135,10 @@ def git(source, *args, limit=MAX_BLOB):
                         break
                     raw.extend(block)
                     require(len(raw) <= limit, 'git_output_limit')
-            require(process.wait(timeout=max(0.001, deadline - time.monotonic())) == 0,
-                    'git_read_failed')
+            code = process.wait(timeout=max(0.001, deadline - time.monotonic()))
+            # Git exits 129 for an option it does not know: older Git lacks --no-lazy-fetch.
+            require(code != 129, 'git_unsupported')
+            require(code == 0, 'git_read_failed')
             return bytes(raw)
         finally:
             if process.poll() is None:
@@ -426,7 +428,12 @@ def main(argv=None):
     sub.add_argument('--closure', choices=tuple(CLOSURES), default='v1')
     args = parser.parse_args(argv)
     old = {}
+    seen = []
     def cancel(signum, frame):
+        # A repeat within seconds must not interrupt cleanup; a later one still cancels.
+        if seen and time.monotonic() - seen[-1] < 5:
+            return
+        seen.append(time.monotonic())
         raise KeyboardInterrupt('cancelled')
     try:
         for sig in SIGNALS:

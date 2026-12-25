@@ -35,7 +35,7 @@ sample, not a continuous guard.
 `tooling/install_portable.py` installs Graphify's own five portable Python
 helpers, independently of the legacy venv above and of host-tooling vendoring.
 It requires Linux, Python 3.10+ with its standard library, local Git supporting
-`--no-lazy-fetch` (older Git fails closed), and libc/
+`--no-lazy-fetch` (older Git fails closed with `git_unsupported`), and libc/
 filesystem support for Linux `renameat2(RENAME_NOREPLACE)`. It installs no pip
 packages, model dependencies, timers, services, global commands, skill links,
 agent bindings or graph data. This route makes no licensing determination and
@@ -616,6 +616,8 @@ python3 -I -B /RELEASE/tooling/semantic_batch.py verify \
 Pass the same rate card to `verify` if the plan used one. Verification writes
 nothing. It recomputes the plan from the current inputs, so a changed build
 state, baseline or rate card refuses it as stale, as does a hand-edited plan.
+The two plan times cannot be recomputed: it refuses a window outside 1 to 168
+hours, but cannot detect an edit of the times within that range.
 It refuses when the plan or approval has expired, or when `approved_at` falls
 before plan creation or after the check. It also refuses a mismatched plan
 SHA256, build-state set or approver. The required ceiling order is: estimated
