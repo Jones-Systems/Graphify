@@ -18,7 +18,7 @@ Composition semantics (SCIP fixes the data, not the graph shape):
 - Function-local variables (scip-python's opaque `local N` symbols) are
   dropped entirely - they are not code entities and never link across files.
 - implements / type-def links come from SymbolInformation.relationships
-  (roles Implementation / TypeDefinition): owner -> related symbol.
+  (is_implementation / is_type_definition): owner -> related symbol.
   scip-python 0.6.6 emits no relationships and no kind field, so those
   links and node kinds appear only with richer indexers; nodes then fall
   back to kind="symbol".
@@ -50,6 +50,8 @@ RELATIONSHIP_KINDS = {
     2: "ref", "References": "ref",
     3: "type-def", "TypeDefinition": "type-def",
 }
+RELATIONSHIP_FLAGS = (("is_implementation", "implements"), ("is_type_definition", "type-def"),
+                      ("is_reference", "ref"))
 UNSPECIFIED_KINDS = frozenset({"", "unspecifiedkind"})
 LOCAL_PREFIX = "local "
 MODULE_DESCRIPTOR_SUFFIX = "/__init__:"
@@ -96,12 +98,15 @@ def convert(index, root):
     def take_relationships(symbol, info):
         for relationship in info.get("relationships") or ():
             target = relationship.get("symbol")
-            if not target:
+            if not target or target.startswith(LOCAL_PREFIX):
                 continue
-            for role in relationship.get("roles") or ():
-                edge_kind = relationship_kind(role)
-                if edge_kind:
-                    rels.setdefault(symbol, []).append((target, edge_kind))
+            kinds = [relationship_kind(role) for role in relationship.get("roles") or ()]
+            flagged = [kind for flag, kind in RELATIONSHIP_FLAGS if relationship.get(flag)]
+            # is_reference often accompanies a specific flag, and a non-multigraph load
+            # keeps one link per pair: let the specific kind win.
+            kinds += flagged if len(flagged) < 2 else [k for k in flagged if k != "ref"]
+            for kind in filter(None, kinds):
+                rels.setdefault(symbol, []).append((target, kind))
 
     def take_document(doc):
         path = normalize_relpath(doc.get("relative_path"), root)
@@ -183,7 +188,8 @@ def convert(index, root):
             add_link(anchor, symbol, "ref")
 
     nodes = []
-    for symbol in sorted(occurring | set(kind_of) | set(rels)):
+    for symbol in sorted(occurring | set(kind_of) | set(rels)
+                         | {target for pairs in rels.values() for target, _ in pairs}):
         node = {"id": symbol, "kind": kind_of.get(symbol, "symbol")}
         if symbol in def_doc:
             node["source_file"] = def_doc[symbol]
@@ -236,6 +242,10 @@ def main(argv=None):
         return 1
 
     graph, stats = convert(index, args.root)
+    if not graph["nodes"]:
+        print(f"[scip-convert] no symbols converted: documents={len(index['documents'])} "
+              f"skipped_docs={stats['skipped_docs']}", file=sys.stderr)
+        return 1
 
     out_dir = os.path.dirname(os.path.abspath(args.output))
     os.makedirs(out_dir, exist_ok=True)

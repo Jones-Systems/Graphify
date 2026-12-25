@@ -22,7 +22,7 @@ from typing import Iterable, Optional, Union
 ID_SCHEME = "r1-v1"
 _GF_ROOT = Path(os.environ.get("GF_ROOT", str(Path.home() / ".agent-references" / "graphify")))
 _NONALNUM = re.compile(r"[^a-z0-9]+")
-_CURIE = re.compile(r"^(?P<corpus>[^:#]+):(?P<relpath>[^#]+)#(?P<slug>.+)$")
+_CURIE = re.compile(r"^(?P<corpus>[^:#]+):(?P<relpath>(?s:.+))#(?P<slug>[^#]+)$")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS _meta(
@@ -98,11 +98,12 @@ def intern_pk(conn: sqlite3.Connection, curie: str) -> int:
     row = conn.execute("SELECT id FROM node_ids WHERE curie = ?", (curie,)).fetchone()
     if row is not None:
         return int(row[0])
-    cur = conn.execute(
-        "INSERT INTO node_ids(curie, created_utc) VALUES(?, ?)", (curie, _now())
+    # Another writer may have interned it since the lookup; its id wins.
+    conn.execute(
+        "INSERT OR IGNORE INTO node_ids(curie, created_utc) VALUES(?, ?)", (curie, _now())
     )
     conn.commit()
-    return int(cur.lastrowid)
+    return int(conn.execute("SELECT id FROM node_ids WHERE curie = ?", (curie,)).fetchone()[0])
 
 
 def alias(old: str, new: str, reason: str) -> int:

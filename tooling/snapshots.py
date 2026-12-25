@@ -35,10 +35,17 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _aligned(rows):
+    """Rows that all carry every key, in first-seen order; absent values are None."""
+    names = list(dict.fromkeys(name for row in rows for name in row))
+    return [{name: row.get(name) for name in names} for row in rows]
+
+
 def _table(rows):
     """Arrow table from node/link dicts; flatten nested attrs on clash."""
     import pyarrow as pa
 
+    rows = _aligned(rows)  # from_pylist takes its columns from the first row only
     try:
         return pa.Table.from_pylist(rows)
     except (pa.ArrowInvalid, pa.ArrowTypeError):

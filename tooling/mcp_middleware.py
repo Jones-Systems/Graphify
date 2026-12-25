@@ -9,8 +9,8 @@ docs/MCP-SURFACE.md). Every truncation is explicit and resumable:
   gist_first_ordering(h)  -> best evidence first + 2-line aggregate gist LAST
                              (Lost-in-the-Middle countermeasure)
 
-Cursors are opaque keysets over (score, node_id): callers sort by
-(-score, node_id) and hand `next_cursor` back to resume exactly after the
+Cursors are opaque keysets over (score, node_id, content digest): callers sort
+by (-score, node_id) and hand `next_cursor` back to resume exactly after the
 last emitted hit — no offsets, stable under concurrent inserts.
 Pure stdlib; fastembed/fastmcp are NOT imported here (the DEC-9-gated server
 lands in R6 and wires these hooks as its middleware).
@@ -20,6 +20,7 @@ import base64
 import hashlib
 import json
 import os
+import threading
 
 MAX_NODES = 200         # hard node ceiling per page
 MAX_CHARS = 8192        # serialized-size ceiling per page (~8 KiB)
@@ -39,21 +40,30 @@ def _key(item):
     return (-_rtok(item.get("score", 0.0)), str(item.get("node_id", "")))
 
 
+def _page_key(item):
+    """Canonical key plus a content digest, so hits sharing score and node_id stay distinct."""
+    blob = json.dumps(item, default=str, sort_keys=True).encode()
+    return (*_key(item), hashlib.sha256(blob).hexdigest()[:16])
+
+
 def _estimate_tokens(text):
     return max(1, len(text) // CHARS_PER_TOKEN)
 
 
-def encode_cursor(score, node_id):
-    """Opaque keyset cursor: base64url(JSON [score, node_id])."""
-    raw = json.dumps([_rtok(score), str(node_id)], separators=(",", ":"))
+def encode_cursor(score, node_id, tie=""):
+    """Opaque keyset cursor: base64url(JSON [score, node_id, tie])."""
+    raw = json.dumps([_rtok(score), str(node_id), str(tie)], separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
 
 
 def decode_cursor(cursor):
     """Inverse of encode_cursor; raises ValueError on malformed input."""
     pad = "=" * (-len(cursor) % 4)
-    score, node_id = json.loads(base64.urlsafe_b64decode(cursor + pad))
-    return float(score), str(node_id)
+    try:
+        score, node_id, tie = json.loads(base64.urlsafe_b64decode(cursor + pad))
+        return float(score), str(node_id), str(tie)
+    except (TypeError, RecursionError, OverflowError) as exc:
+        raise ValueError("malformed cursor") from exc
 
 
 def cap_results(items, max_nodes=MAX_NODES, max_chars=MAX_CHARS,
@@ -68,13 +78,13 @@ def cap_results(items, max_nodes=MAX_NODES, max_chars=MAX_CHARS,
     after the last emitted hit. An oversized lone item is still admitted so a
     page never starves — spill it via artifact_spill instead.
     """
-    ordered = sorted(items, key=_key)
+    ordered = sorted(items, key=_page_key)
     total_estimate = _estimate_tokens(json.dumps(ordered, default=str))
 
     start = 0
     if cursor:
-        c_score, c_node = decode_cursor(cursor)
-        while start < len(ordered) and _key(ordered[start]) <= (-c_score, c_node):
+        c_score, c_node, c_tie = decode_cursor(cursor)
+        while start < len(ordered) and _page_key(ordered[start]) <= (-c_score, c_node, c_tie):
             start += 1
 
     page, used_chars, used_tokens = [], 0, 0
@@ -96,7 +106,7 @@ def cap_results(items, max_nodes=MAX_NODES, max_chars=MAX_CHARS,
         hint = (f"{len(ordered) - i} further hits beyond this page; "
                 "re-call with cursor=next_cursor to continue")
         next_cursor = encode_cursor(page[-1].get("score", 0.0),
-                                    page[-1].get("node_id", ""))
+                                    page[-1].get("node_id", ""), _page_key(page[-1])[-1])
     else:
         hint, next_cursor = "", None
     return {"items": page, "truncated": truncated,
@@ -119,7 +129,7 @@ def artifact_spill(payload, min_chars=MAX_CHARS):
     os.makedirs(SPILL_DIR, exist_ok=True)
     path = os.path.join(SPILL_DIR, f"{digest}.json")
     if not os.path.exists(path):
-        tmp = f"{path}.{os.getpid()}.tmp"
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "wb") as fh:
             fh.write(blob)
         os.replace(tmp, path)

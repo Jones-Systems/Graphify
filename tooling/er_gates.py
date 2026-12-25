@@ -62,7 +62,8 @@ def paired_cluster_bootstrap(
     """Percentile bootstrap CI for mean paired delta-F1 over clusters.
 
     Resamples clusters (not decisions) B times; ``reject`` is True when
-    the 95% CI lower bound drops below REJECT_DELTA_F1_LB (-0.005).
+    the 95% CI lower bound drops below REJECT_DELTA_F1_LB (-0.005) or is
+    undefined (NaN evidence).
     """
     arr = np.asarray(list(delta_f1), dtype=np.float64)
     if arr.size == 0:
@@ -74,7 +75,7 @@ def paired_cluster_bootstrap(
         "lower": lower,
         "upper": upper,
         "mean": float(arr.mean()),
-        "reject": bool(lower < REJECT_DELTA_F1_LB),
+        "reject": not lower >= REJECT_DELTA_F1_LB,
     }
 
 
@@ -95,10 +96,10 @@ def stratified_clerical_sample(
         pool = list(items)
         k = min(n_per_band, len(pool))
         if 0 < k < len(pool):
-            stride = len(pool) / k
-            picked = [pool[min(len(pool) - 1, int(i * stride))] for i in range(k)]
+            stride = (len(pool) - 1) / max(k - 1, 1)
+            picked = [pool[round(i * stride)] for i in range(k)]
         else:
-            picked = pool[:]
+            picked = pool[:k]
         out_bands[band] = {
             "n_available": len(pool),
             "n_to_review": k,
