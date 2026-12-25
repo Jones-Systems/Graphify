@@ -53,11 +53,11 @@ def tracked_filter(root):
         return None
     import subprocess
     try:
-        out = subprocess.run(["git", "-C", root, "ls-files", "--cached"],
-                             capture_output=True, text=True, timeout=120, check=True)
+        out = subprocess.run(["git", "-C", root, "ls-files", "--cached", "-z"],
+                             capture_output=True, timeout=120, check=True)
     except Exception:
         return None
-    return {os.path.normpath(l) for l in out.stdout.splitlines() if l}
+    return {os.path.normpath(l) for l in os.fsdecode(out.stdout).split("\0") if l}
 
 
 def main():
