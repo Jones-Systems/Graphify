@@ -6,6 +6,7 @@ TOOL_DIR="$(cd "$(dirname "$0")" && pwd)"
 GF_ROOT="${GF_ROOT:-$HOME/.agent-references/graphify}"
 MANIFEST="${1:-$TOOL_DIR/corpora.manifest}"
 LOG="$GF_ROOT/build-log.txt"
+[ -r "$MANIFEST" ] || { echo "[build-all] cannot read manifest: $MANIFEST" >&2; exit 2; }
 echo "[build-all] wave started $(date -u +%FT%TZ)" >> "$LOG"
 
 pass=0; fail=0; skip=0; failed=""
