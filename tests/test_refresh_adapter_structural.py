@@ -245,6 +245,16 @@ class StructuralAdapterTests(unittest.TestCase):
             self.assertEqual(result['graph']['links'][0]['type'], 'links_to')
             self.assertEqual([x['target'] for x in result['validation']['unresolved_references']], ['../a.py'])
 
+    def test_markdown_links_after_one_line_code_are_kept(self):
+        with scratch() as root:
+            content = {'a.py': b'pass\n', 'b.py': b'pass\n',
+                       'one.md': b'```npm test```\n[ok](a.py)\n',
+                       'two.md': b'```text\n``` not a close\n[code](b.py)\n```\n[ok](a.py)\n'}
+            result = json.loads(adapter.respond(adapter.encoded(request(root, content))))
+            files = {n['id']: n['label'] for n in result['graph']['nodes'] if n['type'] == 'file'}
+            self.assertEqual({(files[e['source']], files[e['target']]) for e in result['graph']['links']},
+                             {('one.md', 'a.py'), ('two.md', 'a.py')})
+
     def test_unchanged_refresh_pack_reader_pull_end_to_end(self):
         with integrated_fixture() as (root, manifest):
             result = run_refresh(root, manifest)

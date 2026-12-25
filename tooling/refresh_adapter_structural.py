@@ -47,7 +47,7 @@ FRAGMENT_BYTES = 8 * 1024**2
 LIMITS_V2 = dict(file_bytes=4 * 1024**2, input_bytes=112 * 1024**2,
                  output_bytes=64 * 1024**2, seconds=300)
 LANGUAGES_MODULE = 'structural_languages.py'
-LANGUAGES_SHA256 = '5f541b26d749777acab9590ba2102b788cb81ac434492f5a4c670a0112d6fd6f'
+LANGUAGES_SHA256 = '8014a998aa4a361a84e3227b99fdb42e580116e872d46b55c928ef086ac40d39'
 MAX_LANGUAGES = 1024**2
 NODE_TYPES_V2 = frozenset(('class', 'function', 'method', 'interface', 'type', 'enum', 'variable',
                            'namespace', 'export', 'struct', 'protocol', 'actor', 'extension',
@@ -398,15 +398,17 @@ def markdown_structure(raw, file, records):
     content = raw.decode('utf-8')
     fence = None
     for number, line in enumerate(content.splitlines(), 1):
-        marker = re.match(r'^ {0,3}(`{3,}|~{3,})', line)
-        if marker:
-            token = marker.group(1)
-            if fence is None:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence):
+        if fence is not None:
+            closer = re.match(r'^ {0,3}(`{3,}|~{3,})[ \t]*$', line)
+            if closer and closer.group(1).startswith(fence):
                 fence = None
             continue
-        if fence is not None or line.startswith(('    ', '\t')):
+        # A backtick opener has no later backtick on its line; that would be one-line code.
+        opener = re.match(r'^ {0,3}(`{3,}(?=[^`]*$)|~{3,})', line)
+        if opener:
+            fence = opener.group(1)
+            continue
+        if line.startswith(('    ', '\t')):
             continue
         # This intentionally covers plain inline links only, not full CommonMark.
         line = re.sub(r'(`+).*?\1', '', line)
